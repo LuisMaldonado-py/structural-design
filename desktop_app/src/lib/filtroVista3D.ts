@@ -1,6 +1,7 @@
 // Aislar un piso y filtrar por material o sección en la vista 3D. Todo opera sobre una copia del edificio (el modelo
 // original no cambia), así el dibujo, los diagramas y la selección usan lo mismo que se ve.
 import type { Columna, Edificio, Placa, VigaEdificio } from "../types/beamDTO";
+import type { Refuerzo3D } from "./armado3d";
 import { deNivel, seccionTxt } from "./geometria";
 
 /** «piso»: solo la losa y las vigas del piso. «piso_columnas»: además, las columnas y muros que llegan al piso desde abajo y los que parten de él hacia arriba. */
@@ -36,6 +37,22 @@ export function catalogoFiltro(ed: Edificio): { materiales: { id: string; texto:
   return { materiales: MATERIALES.filter((m) => hay.has(m.id)), secciones };
 }
 
+/** Qué se ve al aislar un piso: vigas y losas, solo las suyas; columnas y muros, los que llegan a él y los que parten de él. */
+function enPiso(ed: Edificio, nivel: string, aislar: Aislar): { vertical: (e: { nivel?: string | null }) => boolean; delPiso: (n: string) => boolean } {
+  const i = ed.niveles.findIndex((n) => n.nombre === nivel);
+  const siguiente = i >= 0 && i + 1 < ed.niveles.length ? ed.niveles[i + 1].nombre : null;
+  return {
+    vertical: (e) => aislar === "no" || deNivel(e, nivel) || (siguiente !== null && deNivel(e, siguiente)),
+    delPiso: (n) => aislar === "no" || n === nivel,
+  };
+}
+
+/** El acero que se ve al aislar un piso: el de los elementos que deja filtrarEdificio. La cimentación no se aísla. */
+export function aceroEnPiso(ed: Edificio, nivel: string, aislar: Aislar): (r: Pick<Refuerzo3D, "elemento" | "nivel">) => boolean {
+  const { vertical, delPiso } = enPiso(ed, nivel, aislar);
+  return (r) => (r.elemento === "zapata" || r.elemento === "vigaCim" ? true : r.elemento === "viga" || r.elemento === "losa" ? delPiso(r.nivel) : vertical(r));
+}
+
 /**
  * Copia del edificio con solo lo que se quiere ver. Sin aislar ni ocultar nada devuelve el mismo objeto.
  * Las columnas y muros de un nivel llegan hasta su piso desde abajo (nivel N: de N-1 a N), así que los que «van hacia
@@ -43,11 +60,7 @@ export function catalogoFiltro(ed: Edificio): { materiales: { id: string; texto:
  */
 export function filtrarEdificio(ed: Edificio, nivel: string, aislar: Aislar, ocultos: OcultosVista): Edificio {
   if (aislar === "no" && !ocultos.materiales.length && !ocultos.secciones.length) return ed;
-  const i = ed.niveles.findIndex((n) => n.nombre === nivel);
-  const siguiente = i >= 0 && i + 1 < ed.niveles.length ? ed.niveles[i + 1].nombre : null;
-  const verticalEnPiso = (e: { nivel?: string | null }) =>
-    aislar === "no" ? true : deNivel(e, nivel) || (siguiente !== null && deNivel(e, siguiente));
-  const delPiso = (n: string) => aislar === "no" || n === nivel;
+  const { vertical: verticalEnPiso, delPiso } = enPiso(ed, nivel, aislar);
   const sinMat = new Set(ocultos.materiales), sinSec = new Set(ocultos.secciones);
   const concretoVisible = !sinMat.has("concreto");
   const colOk = (c: Columna) => verticalEnPiso(c) && concretoVisible && !sinSec.has(seccionColumna(c));

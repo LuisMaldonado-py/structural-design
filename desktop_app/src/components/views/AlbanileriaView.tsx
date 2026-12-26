@@ -83,15 +83,16 @@ export function AlbanileriaView() {
   // El diseño de todo el edificio es inmediato: se rehace con cada cambio (una sola vez por huella, aunque falle)
   const intentada = useRef("");
   const [fallo, setFallo] = useState<{ firma: string; texto: string } | null>(null);
+  const abierta = useBeamStore((s) => s.albanileriaAbierta);   // al abrir un proyecto de otro modo, el panel se quita después: ya no diseña
   useEffect(() => {
-    if (r || st.calculando || intentada.current === firma) return;
+    if (!abierta || r || st.calculando || intentada.current === firma) return;
     intentada.current = firma;
     st.disenar().then(setMensaje).catch((e) => {
       const texto = e instanceof Error ? e.message : String(e);
       setFallo({ firma, texto });
       setMensaje(`No se pudo diseñar la albañilería: ${texto}`);
     });
-  }, [r, firma, st.calculando]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [abierta, r, firma, st.calculando]); // eslint-disable-line react-hooks/exhaustive-deps
   // El muro activo queda resaltado en la planta y la 3D, en su nivel
   useEffect(() => {
     const b = useBeamStore.getState();

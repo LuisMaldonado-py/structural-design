@@ -28,17 +28,18 @@ const GRUPOS: { id: ModoEscalera; et: string; desc: string }[] = [
 const Escalera3D = lazy(() => import("./Escalera3D").then((m) => ({ default: m.Escalera3D })));
 const SEPARACIONES = [0.25, 0.20, 0.175, 0.15, 0.125, 0.10];
 
-/** Tramo activo y su diseño vigente; el diseño se rehace solo cuando cambia algo (una vez por huella, aunque falle). */
+/** Tramo activo y su diseño vigente; el diseño se rehace solo cuando cambia algo (una vez por huella y configuración cargada, aunque falle). */
 export function useEscalera(): { e: Escalera | null; r: ResultadoEscalera | null; calculando: boolean } {
   const st = useEscaleraStore(useShallow((q) => ({ escaleras: q.escaleras, config: q.config, resultado: q.resultado, firma: q.firma, activa: q.activa, calculando: q.calculando, disenar: q.disenar })));
   const setMensaje = useBeamStore((s) => s.setMensaje);
+  const abierta = useBeamStore((s) => s.escaleraAbierta);   // al abrir un proyecto de otro modo, el panel se quita después: ya no diseña
   const firma = firmaEscaleras(st), vigente = !!resultadoVigente(st);
-  const intentada = useRef("");
+  const intentada = useRef<{ firma: string; config: unknown } | null>(null);   // abrir un proyecto trae otra `config`: se vuelve a intentar
   useEffect(() => {
-    if (vigente || st.calculando || intentada.current === firma || !st.escaleras.length) return;
-    intentada.current = firma;
+    if (!abierta || vigente || st.calculando || (intentada.current?.firma === firma && intentada.current.config === st.config) || !st.escaleras.length) return;
+    intentada.current = { firma, config: st.config };
     st.disenar().then(setMensaje).catch((err) => setMensaje(`No se pudo diseñar la escalera: ${err instanceof Error ? err.message : String(err)}`));
-  }, [vigente, firma, st.calculando]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [abierta, vigente, firma, st.calculando, st.config]); // eslint-disable-line react-hooks/exhaustive-deps
   return { ...escaleraActiva(st), calculando: st.calculando };
 }
 

@@ -82,8 +82,8 @@ export interface OpcionesMuro {
   hu?: number | null;
   /** null: cada paño usa su malla horizontal (lo normal); con valor, reemplaza la de todos los paños. */
   d_horizontal: string | null; s_horizontal: number | null; d_estribo: string;
-  /** Factor sobre δu/hm en el límite de c de los bordes: 1 = E.060-2009 21.9.7.4; 1.5 = ACI 318-19 18.10.6.2 (propuesta E.060). */
-  factor_desplazamiento?: number;
+  /** Límite de c de los bordes con 1.5·δu/hm (por defecto); false: δu/hm (E.060 21.9.7.4). */
+  amplificar_deriva_bordes?: boolean;
   /** Método de esfuerzos (21.9.7.5) con σu (kgf/cm²) ingresado a mano; sin marcar rige el de desplazamientos. */
   esfuerzo_manual?: boolean; sigma_manual?: number | null;
 }
@@ -128,8 +128,8 @@ export interface PlanoBorde {
   eje: string; theta: number; lado: string; lm: number; c_lim: number; requiere: boolean; l_conf: number;
   /** Dirección del sismo del eje, su δu (m), de dónde sale («ETABS», «manual» o «mínimo»: 0.005·hm), δu/hm y R. */
   direccion?: "X" | "Y"; delta_u?: number; fuente_delta?: "ETABS" | "manual" | "mínimo"; delta_hm?: number; R?: number;
-  /** Límite con la E.060-2009 (sin el factor de desplazamiento) y altura del borde máx(lm, Mu/4Vu), en cm. */
-  c_lim_e060?: number; h_conf?: number;
+  /** Altura del borde máx(lm, Mu/4Vu), en cm. */
+  h_conf?: number;
   l_conf_exacto?: number; c_medio?: number; c_menos_01lw?: number; lb_actual?: number;
   /** Espesor del ala comprimida + 30 cm (21.9.7.6 b); null sin ala. */
   ala_mas_30?: number | null;

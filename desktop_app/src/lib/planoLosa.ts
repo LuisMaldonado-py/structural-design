@@ -24,7 +24,7 @@ import { formatoCota, huellaColumna, columnaFisica, deNivel, rectSegmento } from
 import { apoyosPlanta, bordeCajas, encadenar, cabeTexto, cajaDe as cajaPlano, cajasPoligono, ejesPlanta, lienzo, murosUnidosPlanta, rect, restar, tramosLibres, type CajaPlano, type Lienzo } from "./lienzoPlano";
 import { areaBarra, diamBarra } from "../engine/aceros";
 import { anchoRomans } from "./fuenteRomans";
-import { ejesViguetas } from "./losas3d";
+import { ejesViguetas, tramosPano } from "./losas3d";
 import { modeloFisico } from "./modeloFisico";
 import type { P2 } from "./piezasTransversales";
 import { ALTURA_TEXTO, H_TEXTO, type PlanoMuro, type TextoPlano } from "./planoMuro";
@@ -43,6 +43,7 @@ const SEP_TEXTO = 0.75 * HT;                        // del trazo de una barra al
 const FILA_TEXTO = 1.15 * HT;                       // entre rótulos apilados
 const NERVADURA = 0.45;                             // m, largo de la marca de cada vigueta junto a su apoyo
 const TEXTO_COTA = 0.035 * ESCALA;                  // de la línea de una cota al centro de su texto (VistaPlanoMuro)
+const VANO_MINIMO = 0.20, BORDE = 0.005;            // m: ducto más angosto que corta nervaduras (menos es la rendija entre un paño y su viga) y tolerancia de su borde
 const LUZ_COSTURA = [5.5, 9.0];                     // m: desde 5.5 una vigueta de distribución, desde 9 dos (motor/losas_engine.py)
 // Gancho abatido en planta: llega casi a la otra barra; el inferior, metido DESFASE dentro del superior para que los dos
 // ganchos de un mismo apoyo no coincidan (como sus plantas y el plano de vigas)
@@ -82,9 +83,9 @@ const cajaDe = (p: number[][]) => ({ x0: Math.min(...p.map((q) => q[0])), x1: Ma
  *  colores de la app: lo dibuja la vista «Armado» sobre la planta. Cada franja aparte, para saber cuál se toca. */
 export interface ArmadoFranja { id: string; plano: PlanoMuro }
 /** `huellas`: las de vigas, columnas y placas del modelo físico (como el plano); sin ellas, las de los apoyos del
- *  análisis (vigas y muros a eje, con su ancho). */
-export function armadoLosas(res: ResultadoLosas, secciones: SeccionLosa[], huellas?: number[][][]): ArmadoFranja[] {
-  const E = entornoFranjas(res.franjas, secciones, (huellas ?? res.apoyos.map((ap) => rectSegmento(ap.a[0], ap.a[1], ap.b[0], ap.b[1], ap.ancho))).flatMap(cajasPoligono), [], true);
+ *  análisis (vigas y muros a eje, con su ancho). `panos`: los del nivel, para no dibujar sobre sus ductos. */
+export function armadoLosas(res: ResultadoLosas, secciones: SeccionLosa[], huellas?: number[][][], panos: PanoLosa[] = []): ArmadoFranja[] {
+  const E = entornoFranjas(res.franjas, secciones, (huellas ?? res.apoyos.map((ap) => rectSegmento(ap.a[0], ap.a[1], ap.b[0], ap.b[1], ap.ancho))).flatMap(cajasPoligono), panos, [], true);
   return res.franjas.map((f) => {
     const L = lienzo(`Armado ${f.id}`, ESCALA);
     dibujarFranja(L, f, secciones, true, E);
@@ -176,7 +177,7 @@ export function planoLosa({ ed, nivel, offs, modelo, secciones, res, esAlb = (p)
   // Nervaduras, ensanches y viguetas de distribución llegan a la cara de vigas, columnas, placas y vigas chatas; los
   // rótulos no se montan sobre los nombres ya puestos ni entre sí
   const chatas = modelo.detalles.filter((q) => q.tipo !== "vigueta").map((q) => rectSegmento(q.x1, q.y1, q.x2, q.y2, q.b));
-  const E = entornoFranjas(res.franjas, secciones, [...apoyosPol, ...chatas].flatMap(cajasPoligono), L.p.textos.map((t) => cajaTexto(t, ESCALA)));
+  const E = entornoFranjas(res.franjas, secciones, [...apoyosPol, ...chatas].flatMap(cajasPoligono), modelo.panos, L.p.textos.map((t) => cajaTexto(t, ESCALA)));
   res.franjas.forEach((f) => dibujarFranja(L, f, secciones, false, E));
 
   // Detalles constructivos dibujados por el usuario
@@ -311,6 +312,9 @@ function claro(apoyos: number[][][], pol: number[][]): P2[] {
  *  cuya cara llegan nervaduras, ensanches y viguetas de distribución, y lo ya rotulado y dibujado (cajas en planta: los
  *  textos aparte de barras y líneas de cota), para que ningún rótulo se encime. */
 interface EntornoFranjas {
+  /** Paños aligerados del nivel: nervaduras, ensanches y viguetas de distribución no pasan sobre sus ductos ni al paño
+   *  macizo o de otro sentido que llena un quiebre (vacío: no se recorta). */
+  aligerados: PanoLosa[];
   apoyos: CajaPlano[]; textos: CajaPlano[]; trazos: CajaPlano[];
   /** Las barras de todas las franjas, anotadas en una pasada previa en blanco: un rótulo no cae sobre la barra de una
    *  franja que se dibuja después. */
@@ -319,11 +323,12 @@ interface EntornoFranjas {
   dobles: ResultadoFranja[];
 }
 /** Entorno de las franjas de un plano, con sus barras anotadas de antemano (las de la vista «Armado» si `colorido`). */
-function entornoFranjas(franjas: ResultadoFranja[], secciones: SeccionLosa[], apoyos: CajaPlano[], textos: CajaPlano[], colorido = false): EntornoFranjas {
+function entornoFranjas(franjas: ResultadoFranja[], secciones: SeccionLosa[], apoyos: CajaPlano[], panos: PanoLosa[], textos: CajaPlano[], colorido = false): EntornoFranjas {
+  const aligerados = panos.filter((p) => (secciones.find((s) => s.nombre === p.seccion) ?? secciones[0])?.tipo === "aligerada");
   const dobles = franjas.filter((f) => (f.nervios ?? 1) > 1);
-  const previo: EntornoFranjas = { apoyos, textos: [], trazos: [], barras: [], dobles };
+  const previo: EntornoFranjas = { aligerados, apoyos, textos: [], trazos: [], barras: [], dobles };
   franjas.forEach((f) => dibujarFranja(lienzo("", ESCALA), f, secciones, colorido, previo));
-  return { apoyos, textos, trazos: [], barras: previo.barras, barrasPrevias: true, dobles };
+  return { aligerados, apoyos, textos, trazos: [], barras: previo.barras, barrasPrevias: true, dobles };
 }
 
 /** Caja en planta de un texto del plano, con su ancho real en AutoCAD. */
@@ -394,22 +399,30 @@ function dibujarFranja(L: Lienzo, f: ResultadoFranja, secciones: SeccionLosa[], 
   const obs = E.apoyos.map(giro).filter((o) => o[2] > f.s0 - 0.5 && o[0] < f.s1 + 0.5 && o[3] > q0b - 0.5 && o[1] < q1b + 0.5);
   // Lo libre de [a, b] a lo largo, en la transversal q; y de la transversal [a, b], en la abscisa s
   const libreS = (a: number, b: number, q: number) => tramosLibres(a, b, obs.filter((o) => q > o[1] + 1e-3 && q < o[3] - 1e-3).map((o): [number, number] => [o[0], o[2]]));
-  const libreQ = (a: number, b: number, s: number) => tramosLibres(a, b, obs.filter((o) => s > o[0] + 1e-3 && s < o[2] - 1e-3).map((o): [number, number] => [o[1], o[3]]));
+  // Ductos y quiebres del paño entre a y b: a lo largo de la franja, en la transversal t, o a lo ancho, en la abscisa t
+  // (la línea que va justo por el borde de la losa es de la losa)
+  const losas = !al ? [] : E.aligerados.filter((p) => {
+    const c = cajaDe(p.poligono), [s0, q0, s1, q1] = giro([c.x0, c.y0, c.x1, c.y1]);
+    return p.direccion === f.direccion && s1 > f.s0 + 0.05 && s0 < f.s1 - 0.05 && q1 > q0b + 0.05 && q0 < q1b - 0.05;
+  }).map((p) => p.poligono);
+  const sinLosa = (a: number, b: number, t: number, aLoLargo: boolean) => (!losas.length ? []
+    : tramosLibres(a, b, losas.flatMap((p) => [-BORDE, BORDE].flatMap((d) => tramosPano(p, aLoLargo === enX, t + d)))).filter(([p, r]) => r - p >= VANO_MINIMO));
+  const libreQ = (a: number, b: number, s: number) => tramosLibres(a, b, [...obs.filter((o) => s > o[0] + 1e-3 && s < o[2] - 1e-3).map((o): [number, number] => [o[1], o[3]]), ...sinLosa(a, b, s, false)]);
   // Nervaduras del aligerado: las dos caras de cada vigueta, a trazos, junto a cada cara donde llega (la del apoyo, la
   // de una columna que sobresale o la de una viga que cruza el tramo sin ser su apoyo); nunca sobre ellas. La vigueta
   // bajo una carga solo pone su acero: nervaduras y viguetas de distribución son las del paño (la doble vigueta, con el
-  // ancho de sus dos nervios)
+  // ancho de sus dos nervios). En el borde de un ducto, como en un volado, no llevan marca
   if (al && !f.carga) {
     const sep = f.unidad || 0.40;
     const nervios = (c: number) => E.dobles.find((q) => q.direccion === f.direccion && Math.abs(q.c - c) < sep / 2 && q.s0 < f.s1 && f.s0 < q.s1)?.nervios ?? 1;
     f.tramos.forEach((tr) => {
       const bw = (secciones.find((q) => q.nombre === tr.seccion)?.bw ?? 0.10) / 2;
-      ejesViguetas(q0b, q1b, sep).forEach((c) => [c - nervios(c) * bw, c + nervios(c) * bw].forEach((q) => libreS(tr.a, tr.b, q).forEach(([p, r]) => {
+      ejesViguetas(q0b, q1b, sep).forEach((c) => [c - nervios(c) * bw, c + nervios(c) * bw].forEach((q) => libreS(tr.a, tr.b, q).forEach(([a, b]) => tramosLibres(a, b, sinLosa(a, b, q, true)).forEach(([p, r]) => {
         if (r - p < 0.10) return;
         const largo = Math.min(NERVADURA, tr.ln / 5, (r - p) / 2);
-        if (p > tr.a + 1e-3 || tr.izq !== null) L.linea("nervaduras", "guia", [real(p, q), real(p + largo, q)], { segmentado: true });
-        if (r < tr.b - 1e-3 || tr.der !== null) L.linea("nervaduras", "guia", [real(r - largo, q), real(r, q)], { segmentado: true });
-      })));
+        if (p === a && (p > tr.a + 1e-3 || tr.izq !== null)) L.linea("nervaduras", "guia", [real(p, q), real(p + largo, q)], { segmentado: true });
+        if (r === b && (r < tr.b - 1e-3 || tr.der !== null)) L.linea("nervaduras", "guia", [real(r - largo, q), real(r, q)], { segmentado: true });
+      }))));
     });
   }
   // Viguetas de distribución, transversales a las viguetas. Si una viga cruza el tramo sin ser su apoyo (chata, baja),
@@ -521,8 +534,10 @@ function dibujarFranja(L: Lienzo, f: ResultadoFranja, secciones: SeccionLosa[], 
     const tC = filaCotas(tramos, [0, 1, 2, 3, 4, 5].map((m) => fila + 2.4 * HA + m * FILA_TEXTO));
     tramos.forEach(([a, b]) => cota(a, b, tC, tDe(0)));
   });
-  // Ensanches por corte: del paño, hasta la cara de vigas, columnas y placas
-  const tapas = obs.map(giro);
+  // Ensanches por corte: del paño, hasta la cara de vigas, columnas y placas y el borde de sus ductos
+  const cortesQ = [q0b, ...[...new Set(losas.flatMap((p) => p.map((v) => v[enX ? 1 : 0])))].filter((q) => q > q0b + 1e-3 && q < q1b - 1e-3).sort((a, b) => a - b), q1b];
+  const ductos = cortesQ.slice(1).flatMap((q1, i) => sinLosa(f.s0, f.s1, (cortesQ[i] + q1) / 2, true).map(([a, b]) => giro([a, cortesQ[i], b, q1])));
+  const tapas = [...obs.map(giro), ...ductos];
   f.tramos.forEach((tr) => {
     (["izq", "der"] as const).forEach((lado) => {
       const c = tr.corte[lado];
@@ -540,7 +555,11 @@ function dibujarFranja(L: Lienzo, f: ResultadoFranja, secciones: SeccionLosa[], 
       const nota: TextoPlano = { capa: "rotulos", texto: `Ensanche ${c.ensanche === "alternado" ? "alternado" : "corrido"}`, p: [0, 0], altura: "texto",
         alinear: enX ? (lado === "izq" ? "izq" : "der") : "centro", ...(enX ? {} : { giro: 90 }) };
       const notaEn = (t: number): TextoPlano => ({ ...nota, p: pt(sOut + haciaDentro * (enX ? 0.05 : 0.6 * HA), t) });
-      const opciones = [medio - 0.3 * ancho, medio + 0.3 * ancho].map((q) => (enX ? q - cd : cd - q))
+      // Con un ducto, solo donde quedó ensanche: si no lo hay a 0.3 del ancho, al centro de su parte más ancha
+      const queda = (q: number) => !ductos.length || piezas.map(giro).some((z) => q > z[1] + 0.05 && q < z[3] - 0.05 && (s0 + s1) / 2 > z[0] - 1e-3 && (s0 + s1) / 2 < z[2] + 1e-3);
+      const aLosLados = [medio - 0.3 * ancho, medio + 0.3 * ancho].filter(queda);
+      const mayor = piezas.map(giro).reduce((m, z) => (z[3] - z[1] > m[3] - m[1] ? z : m));
+      const opciones = (aLosLados.length ? aLosLados : [(mayor[1] + mayor[3]) / 2]).map((q) => (enX ? q - cd : cd - q))
         .flatMap((tn) => [0, 1, -1, 2, -2, 3, -3, 4].map((m) => ({ tn, sg: tn >= 0 ? 1 : -1, dt: -(tn >= 0 ? 1 : -1) * (0.25 + m * FILA_TEXTO) })));
       // Con aire alrededor y nunca sobre una barra (la de su franja o la de otra): el primer sitio libre de barras, cotas
       // y textos; si no hay, el que menos se monta sin cruzar una barra
@@ -555,8 +574,8 @@ function dibujarFranja(L: Lienzo, f: ResultadoFranja, secciones: SeccionLosa[], 
       E.textos.push(cajaTexto(tx, ESCALA));
       // La cota, dentro del paño (no sobre la cara de la viga paralela) y donde no pise otra cosa
       const qDe = (t: number) => (enX ? cd + t : cd - t), tc0 = tn + sg * 0.45, paso = sg * 0.15;
-      const enBanda = (t: number) => qDe(t) >= q0b + 0.25 && qDe(t) <= q1b - 0.25;
-      const tc = menosEncimado([0, 1, 2, 3].map((k) => tc0 + k * paso).filter(enBanda), (t) => [cajaLocal(s0, t - TEXTO_COTA - HA / 2, s1, t + 0.01)])
+      const enBanda = (t: number) => qDe(t) >= q0b + 0.25 && qDe(t) <= q1b - 0.25 && queda(qDe(t));
+      const tc = menosEncimado((ductos.length ? [0, 1, 2, 3, -1, -2, -3] : [0, 1, 2, 3]).map((k) => tc0 + k * paso).filter(enBanda), (t) => [cajaLocal(s0, t - TEXTO_COTA - HA / 2, s1, t + 0.01)])
         ?? (enX ? 1 : -1) * (Math.min(Math.max(qDe(tc0), q0b + 0.25), q1b - 0.25) - cd);
       cota(s0, s1, tc, tc);
     });
@@ -566,9 +585,11 @@ function dibujarFranja(L: Lienzo, f: ResultadoFranja, secciones: SeccionLosa[], 
   if (!f.carga) costuras.forEach(({ s, texto: t }) => {
     [-0.05, 0.05].forEach((ds) => libreQ(q0b, q1b, s + ds).forEach(([a, b]) => L.linea("nervaduras", "guia", [real(s + ds, a), real(s + ds, b)], { segmentado: true })));
     const w = anchoRomans(t, HA) / 2 + 0.02;
-    const [lo, hi] = libreQ(q0b, q1b, s).reduce((m, q) => (q[1] - q[0] > m[1] - m[0] ? q : m), [medio, medio]);
+    const libres = libreQ(q0b, q1b, s), [lo, hi] = libres.reduce((m, q) => (q[1] - q[0] > m[1] - m[0] ? q : m), [medio, medio]);
     const dentro = (q: number) => (hi - lo >= 2 * w ? Math.min(Math.max(q, lo + w), hi - w) : (lo + hi) / 2);
-    const cands = [medio - 0.28 * ancho, medio + 0.28 * ancho].map(dentro).flatMap((q) => [enX ? -1 : 1, enX ? 1 : -1].map((ld): P2 => [s + ld * (0.05 + SEP_TEXTO), q]));
+    // Si esos dos sitios están ocupados, cualquier otro a lo largo de ella donde quepa
+    const otros = libres.flatMap(([a, b]) => Array.from({ length: Math.max(0, Math.floor((b - a - 2 * w) / 0.10 + 1e-9) + 1) }, (_, k) => a + w + 0.10 * k));
+    const cands = [...[medio - 0.28 * ancho, medio + 0.28 * ancho].map(dentro), ...otros].flatMap((q) => [enX ? -1 : 1, enX ? 1 : -1].map((ld): P2 => [s + ld * (0.05 + SEP_TEXTO), q]));
     const sitio = cands.find(([sr, q]) => !choca(giro([sr - HA / 2, q - w, sr + HA / 2, q + w]), E.textos));
     if (!sitio) return;
     L.texto("rotulos", t, real(...sitio), "centro", "acero", enX ? 90 : undefined);

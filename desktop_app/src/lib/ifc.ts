@@ -14,8 +14,8 @@ import { estadoColumna, useColumnStore } from "../store/useColumnStore";
 import type { Columna, Edificio, OffsetApoyo } from "../types/beamDTO";
 import { refuerzoCimentacion, refuerzoEdificio, type P3, type Refuerzo3D } from "./armado3d";
 import { diametro3D } from "./coloresSeccion";
-import { losasFisicas, refuerzoLosas, type DatosLosas3D } from "./losas3d";
-import { resultadoVigente as losasVigentes, useLosaStore } from "../store/useLosaStore";
+import { losasFisicas, refuerzoLosas } from "./losas3d";
+import { datosLosas3D, useLosaStore } from "../store/useLosaStore";
 import { columnaFisica, extensionPlanta, perfilColumna, rectSegmento } from "./geometria";
 import { areaPoligono, modeloFisico, type PiezaViga } from "./modeloFisico";
 import { apoyosBase, baseEdificio, columnasBase, cotasCim3D, piezasVigaCimentacion, placasBase, poligonoCaja, type ApoyoBase } from "./cimentacion";
@@ -470,9 +470,7 @@ export async function exportarIFC(): Promise<void> {
   const cim = useCimentacionStore.getState();
   const baseEd = baseEdificio(ed);
   // Losas trabajadas en «Losas»: su concreto con la forma real y su acero
-  const ls = useLosaStore.getState();
-  const datosLosas: DatosLosas3D = { niveles: ls.niveles, secciones: ls.secciones, config: ls.config,
-    resultados: Object.fromEntries(Object.keys(ls.niveles).map((n) => [n, losasVigentes(n, ls)])) };
+  const datosLosas = datosLosas3D(useLosaStore.getState());
   const edFisico = { ...ed, losas: losasFisicas(ed, datosLosas) };
   const refuerzo = [...refuerzoEdificio(ed, { vigas: true, columnas: true }, s.disenos, s.ediciones, s.edicionesEstribos, cs.armado3d, s.offsetsApoyos, apoyosBase(cim, ed, s.offsetsApoyos).columnas),
     ...refuerzoLosas(ed, datosLosas),

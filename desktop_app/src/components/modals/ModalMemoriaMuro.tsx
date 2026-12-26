@@ -112,7 +112,7 @@ function MemoriaMuro({ r, id, fuente }: { r: ResultadoMuro; id: string; fuente?:
   const sec = r.seccion, sup = r.superficie.resumen, op = r.opciones ?? {};
   const fc = Number(r.materiales.concreto.fc ?? 210), fy = Number(r.materiales.acero.fy ?? 4200), Es = Number(r.materiales.acero.Es ?? 2e6);
   const hm = Number(op.hm ?? 0), R = Number(op.R ?? 6), ampMin = Number(op.amplificacion_min ?? 1.5);
-  const phiV = Number(op.phi_corte ?? 0.85), k = Number(r.bordes.factor ?? op.factor_desplazamiento ?? 1);
+  const phiV = Number(op.phi_corte ?? 0.85), k = r.bordes.factor ?? 1;
   const filas = r.flexocompresion.filas;
   const gob = filas.reduce((m, f, i) => (f.dc > filas[m].dc ? i : m), 0);
   const fg = filas[gob];
@@ -195,9 +195,9 @@ function MemoriaMuro({ r, id, fuente }: { r: ResultadoMuro; id: string; fuente?:
 
       {/* 3 ------------------------------------------------------------------------------------------------ */}
       <H2>3. Elementos de borde</H2>
-      {/* El mínimo 0.005 y el factor del ACI ya se leen en la fórmula: la nota solo cita las cláusulas */}
+      {/* El mínimo 0.005 ya se lee en la fórmula: la nota solo cita la cláusula */}
       <Ec f={`\\begin{gathered} \\eta_u = \\max\\!\\left(\\frac{\\delta_u}{h_m},\\ 0.005\\right) \\qquad ${porDir.map((pl) => `\\eta_{u,${pl.direccion}} = ${(pl.delta_hm ?? r.bordes.delta_hm).toFixed(4)}`).join("\\qquad ")} \\\\ c \\ge c_{\\text{lím}} = \\frac{l_m}{600\\,${k !== 1 ? `(${k})\\,` : ""}\\eta_u} \\;\\Rightarrow\\; \\text{confinar} \\end{gathered}`}
-          ref_={k !== 1 ? `E.060 21.9.7.4(a); factor ${k} del ACI 318-19 18.10.6.2(a)` : "E.060 21.9.7.4(a)"} />
+          ref_="E.060 21.9.7.4(a)" />
       <Ec f={"l_c = \\max\\!\\left(c - 0.1\\,l_m,\\ \\frac{c}{2},\\ t_{ala} + 30\\right) \\quad\\ h_{conf} = \\max\\!\\left(l_m,\\ \\frac{|M_u|}{4\\,|V_u|}\\right) \\quad\\ \\sigma = \\frac{P_u}{A_g} + \\frac{M_u\\,y}{I}"}
           ref_="E.060 21.9.7.6, 21.9.7.4(b) y 21.9.7.5" />
       {/* c y εs se definen una vez aquí; cada caso solo dice qué combinación gobierna */}
@@ -343,7 +343,6 @@ function MemoriaMuro({ r, id, fuente }: { r: ResultadoMuro; id: string; fuente?:
 /** Un caso de compresión de borde: números y figura con la distribución de deformaciones. */
 function CasoMemoria({ pl, i, r, k, eta, fc, n }: { pl: PlanoBorde; i: number; r: ResultadoMuro; k: number; eta: number; fc: number; n: number }) {
   const c = pl.critico;
-  const kTxt = k !== 1 ? `(${k})\\,` : "";
   const mv = c.V ? (100 * Math.abs(c.M)) / (4 * Math.abs(c.V)) : null;
   // Caja del gráfico: la sección y, debajo o a la derecha según el eje de compresión, la franja de deformaciones
   const horizontal = pl.theta === 0 || pl.theta === 180;
@@ -358,7 +357,7 @@ function CasoMemoria({ pl, i, r, k, eta, fc, n }: { pl: PlanoBorde; i: number; r
       <Ec f={`P_u = ${n2(c.P)}\\ \\text{tonf} \\quad\\ M_u = ${n2(c.M)}\\ \\text{tonf·m}${c.V !== undefined ? ` \\quad\\ V_u = ${n2(c.V)}\\ \\text{tonf}` : ""} \\quad\\ \\varepsilon_s = ${c.es.toFixed(5)}`} />
       {r.bordes.metodo === "esfuerzos"
         ? <Ec f={`\\sigma_u = ${n2(r.bordes.sigma_manual ?? pl.sigma_max ?? 0)}\\ \\text{kgf/cm}^2 \\;${(r.bordes.sigma_manual ?? pl.sigma_max ?? 0) >= 0.2 * fc ? "\\ge" : "<"}\\; 0.2 f'_c = ${n1(0.2 * fc)} \\;\\Rightarrow\\; \\text{${pl.requiere ? "requiere borde" : "no requiere borde"}} \\qquad (\\text{se descontinúa con } \\sigma < 0.15 f'_c = ${n1(r.bordes.sigma_descontinuar ?? 0.15 * fc)})`} ref_="Método de esfuerzos, E.060 21.9.7.5" />
-        : <Ec f={`c_{\\text{lím}} = \\frac{${n1(pl.lm)}}{600\\,${kTxt}(${eta.toFixed(4)})} = ${n2(pl.c_lim)}\\ \\text{cm} \\qquad c = ${n2(c.c)}\\ \\text{cm} ${c.c >= pl.c_lim ? "\\ge" : "<"} c_{\\text{lím}} \\;\\Rightarrow\\; \\text{${pl.requiere ? "requiere borde" : "no requiere borde"}}`} />}
+        : <Ec f={`c_{\\text{lím}} = \\frac{${n1(pl.lm)}}{600\\,${k !== 1 ? `(${k})\\,` : ""}(${eta.toFixed(4)})} = ${n2(pl.c_lim)}\\ \\text{cm} \\qquad c = ${n2(c.c)}\\ \\text{cm} ${c.c >= pl.c_lim ? "\\ge" : "<"} c_{\\text{lím}} \\;\\Rightarrow\\; \\text{${pl.requiere ? "requiere borde" : "no requiere borde"}}`} />}
       {pl.requiere && <Ec f={`l_c = \\max(${n2(pl.c_menos_01lw)},\\ ${n2(pl.c_medio)}${pl.ala_mas_30 ? `,\\ ${n2(pl.ala_mas_30)}` : ""}) =${n2(pl.l_conf_exacto)} \\to ${n1(pl.l_conf)}\\ \\text{cm}${pl.h_conf !== undefined ? ` \\quad\\ h_{conf} = \\max\\!\\left(${n2(pl.lm / 100)},\\ ${mv !== null ? n2(mv / 100) : "\\text{—}"}\\right) = ${n2(pl.h_conf / 100)}\\ \\text{m}` : ""}`} />}
       <Ec f={`\\sigma_{\\text{máx}} = ${n2(pl.sigma_max ?? c.sigma)}\\ \\text{kgf/cm}^2 \\;${(pl.sigma_max ?? c.sigma) >= 0.2 * fc ? "\\ge" : "<"}\\; 0.2 f'_c = ${n1(pl.sigma_lim)}\\ \\text{kgf/cm}^2`} />
       <figure className="my-3">

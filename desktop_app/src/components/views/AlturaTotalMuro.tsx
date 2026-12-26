@@ -139,7 +139,7 @@ export function AlturaTotalMuro({ label, nivelActivo, secActiva }: { label: stri
   const borde = (x1: number, y1: number, x2: number, y2: number, g = 0.9) => <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={p.bordeConcreto} strokeWidth={g} />;
   const yBase = y(base.z - base.altura);
 
-  const disenar = () => { void ms.disenarPisos(faltan.map((q) => q.id)).then(setMensaje); };
+  const disenar = () => { void ms.disenarPisos(faltan.map((q) => q.id)).then((t) => { if (t) setMensaje(t); }); };
   return (
     <div>
       <div className="mb-1 flex flex-wrap items-center gap-1">

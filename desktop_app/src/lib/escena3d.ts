@@ -193,6 +193,24 @@ export function grupoArmado(refs: Refuerzo3D[], color?: number, metalico = false
   return g;
 }
 
+/** El acero del edificio en una malla por elemento y piso (`userData`: elemento, nivel y diámetros), para aislar un piso
+ *  encendiendo y apagando mallas, sin rehacerlas. */
+export function armadoPorPiso(refs: Refuerzo3D[], color?: number, metalico = false): THREE.Group {
+  const g = new THREE.Group(), partes = new Map<string, Refuerzo3D[]>();
+  refs.forEach((r) => {
+    const k = `${r.elemento}|${r.nivel}`, p = partes.get(k);
+    if (p) p.push(r); else partes.set(k, [r]);
+  });
+  partes.forEach((rs) => {
+    const parte = grupoArmado(rs, color, metalico);
+    // Con `color` (lo que no verifica) no hay diámetros que explicar en la leyenda
+    const diametros = color === undefined ? [...new Map(rs.map((r) => [`${r.diametro}|${r.db}`, { diametro: r.diametro, db: r.db }])).values()] : [];
+    Object.assign(parte.userData, { elemento: rs[0].elemento, nivel: rs[0].nivel, diametros });
+    g.add(parte);
+  });
+  return g;
+}
+
 /** Con la caja de sección, los elementos cortados muestran su cara interior en vez de quedar huecos. */
 export function verInterior(obj: THREE.Object3D | null, activo: boolean) {
   obj?.traverse((o) => {

@@ -44,8 +44,8 @@ class ConfiguracionArmado:
     # E.060 10.5.3 (4/3·As requerido en lugar del mínimo) también en vigas sísmicas: la E.060 lo excluye (21.4.4.1 y
     # 21.5.2.1), pero se deja como opción del proyecto, activada por defecto (Luis, 2026-12-21, R2-VIG-03)
     regla_4_3: bool = True
-    # ACI 318 18.6.5.2 (aparte de los demás criterios ACI): Vc = 0 en Lo de pórticos si el cortante sísmico ≥ 50 % de Vu
-    vc_cero_confinamiento: bool = False
+    # Mpr de pórticos con fs = 1.25·fy y ϕ = 1 (opción, como en columnas); sin ella, 1.25·Mn (E.060 21.5.4.1)
+    mpr_por_fy: bool = False
     # E.060 12.5.3(a): ldg × 0.7 en el gancho del nudo si el recubrimiento lateral es ≥ 6.5 cm (cola: 5 cm del apoyo)
     factor_07_gancho: bool = True
     diametros_corridas: List[str] = field(default_factory=lambda: ['5/8"', '3/4"'])

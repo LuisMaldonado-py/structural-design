@@ -1,16 +1,16 @@
 import { ChevronDown } from "lucide-react";
 import { useMemo, useState } from "react";
-import { idsGrupo, mismaGeometria, useBeamStore } from "../../store/useBeamStore";
+import { claveGrupo, mismaGeometria, useBeamStore } from "../../store/useBeamStore";
 import type { Edificio, VigaEdificio } from "../../types/beamDTO";
 import { VentanaModal } from "./VentanaModal";
-import { gruposEtabs, gruposPisosVigentes } from "../../lib/pisosEtabs";
+import { gruposEtabs, pisoMaestro } from "../../lib/pisosEtabs";
 
 const GRUPOS = ["Independiente", "Típico 1", "Típico 2", "Típico 3", "Típico 4", "Típico 5"];
 
-function SelectorGrupo({ valor, onCambio }: { valor: string; onCambio: (v: string) => void }) {
+function SelectorGrupo({ valor, onCambio, propuesto = false }: { valor: string; onCambio: (v: string) => void; propuesto?: boolean }) {
   return (
     <div className="relative">
-      <select className="sb-input w-[118px] appearance-none pr-5" value={valor} onChange={(e) => onCambio(e.target.value)}>
+      <select className={`sb-input w-[118px] appearance-none pr-5${propuesto ? " !text-[var(--sb-text-dim)]" : ""}`} value={valor} onChange={(e) => onCambio(e.target.value)}>
         {GRUPOS.map((g) => <option key={g}>{g}</option>)}
       </select>
       <ChevronDown size={10} className="pointer-events-none absolute right-1.5 top-[6px] text-[var(--sb-text-dim)]" />
@@ -44,10 +44,14 @@ function detectarPisos(ed: Edificio): Record<string, string> {
   return res;
 }
 
-/** Pórticos que el usuario puso en un grupo pero no pueden compartir armado porque su geometría difiere. */
+/** Pórticos que el usuario puso en un grupo pero no se diseñan con los del piso maestro porque su geometría difiere. */
 function fueraDeGrupo(ed: Edificio, gp: Record<string, string>, ge: Record<string, string>): string[] {
   const enGrupo = (v: VigaEdificio) => (gp[v.nivel] && gp[v.nivel] !== "Independiente") || (ge[v.eje] && ge[v.eje] !== "Independiente");
-  return ed.vigas.filter((v) => enGrupo(v) && idsGrupo(ed, v, gp, ge).length === 1).map((v) => v.label);
+  return ed.vigas.filter((v) => {
+    if (!enGrupo(v)) return false;
+    const k = claveGrupo(v, gp, ge), maestro = pisoMaestro(ed, gp, v.nivel), iguales = ed.vigas.filter((x) => x !== v && claveGrupo(x, gp, ge) === k && mismaGeometria(v, x));
+    return !iguales.length || (v.nivel !== maestro && !iguales.some((x) => x.nivel === maestro));
+  }).map((v) => v.label);
 }
 
 export function ModalPisosTipicos() {
@@ -56,9 +60,9 @@ export function ModalPisosTipicos() {
   const ge0 = useBeamStore((s) => s.gruposEjes);
   const aplicar = useBeamStore((s) => s.aplicarGrupos);
   const cerrar = useBeamStore((s) => s.cerrarModal);
-  // Sin pisos típicos elegidos, los de ETABS (el modelo ya se diseña con ellos)
-  const [gp, setGp] = useState<Record<string, string>>(() => (ed ? { ...gruposPisosVigentes(ed, gp0) } : { ...gp0 }));
-  const etabs = ed ? gruposEtabs(ed) : {};
+  // Sin pisos típicos elegidos, se proponen los de ETABS, en gris (se aplican solo al aceptar)
+  const etabs = useMemo(() => (ed ? gruposEtabs(ed) : {}), [ed]), propuesta = Object.keys(gp0).length ? null : etabs;
+  const [gp, setGp] = useState<Record<string, string>>(propuesta ?? gp0);
   const [ge, setGe] = useState<Record<string, string>>({ ...ge0 });
   const ejes = useMemo(() => {
     if (!ed) return [];
@@ -78,7 +82,7 @@ export function ModalPisosTipicos() {
   const sueltos = fueraDeGrupo(ed, gp, ge);
 
   return (
-    <VentanaModal titulo="Pisos y ejes típicos" ancho={470} onCerrar={cerrar} maximizable={false} minimizable={false}
+    <VentanaModal titulo="Pisos y ejes típicos" ancho={510} onCerrar={cerrar} maximizable={false} minimizable={false}
                   pie={<>
                     <button type="button" className="sb-btn" disabled={!Object.keys(etabs).length} onClick={() => setGp(etabs)}
                             title={Object.keys(etabs).length ? "Pisos similares definidos en ETABS (Story Data)" : "El modelo no trae pisos similares de ETABS: reimpórtelo"}>Copiar de ETABS</button>
@@ -97,7 +101,7 @@ export function ModalPisosTipicos() {
               <span className="w-[60px]">{n.nombre}</span>
               <span className="w-[86px] text-[var(--sb-text-dim)]">Z = {n.z.toFixed(2)} m</span>
               <span className="flex-1 text-[var(--sb-text-dim)]">{ed.vigas.filter((v) => v.nivel === n.nombre).length} pórticos</span>
-              <SelectorGrupo valor={gp[n.nombre] ?? "Independiente"} onCambio={(v) => setGp({ ...gp, [n.nombre]: v })} />
+              <SelectorGrupo valor={gp[n.nombre] ?? "Independiente"} propuesto={gp === propuesta} onCambio={(v) => setGp({ ...gp, [n.nombre]: v })} />
             </div>
           ))}
         </div>

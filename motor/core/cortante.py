@@ -14,7 +14,7 @@ class DisenoCortante:
     def __init__(self, materiales: Materiales, seccion: GeometriaSeccion,
                  L_n: float, sistema_estructural: str = "porticos",
                  factor_servicio_vg: float = 1.25, formula_vc: str = "simplificada",
-                 norma_e060: str = "2009", criterios_aci: bool = False, vc_cero_confinamiento: bool = False,
+                 norma_e060: str = "2009", criterios_aci: bool = False,
                  L_capacidad: Optional[float] = None):
         self.mat = materiales
         self.sec = seccion
@@ -27,7 +27,6 @@ class DisenoCortante:
         self.phi_v = PHI_CORTE
         self.norma_e060 = norma_e060
         self.criterios_aci = criterios_aci
-        self.vc_cero_confinamiento = vc_cero_confinamiento
 
     def resistencia_concreto_simplificada(self, d_corte: float) -> float:
         """Vc = 0.53·√f'c·bw·d en tonf (E.060 Art. 11.3.1.1)."""
@@ -56,7 +55,7 @@ class DisenoCortante:
         return self.resistencia_concreto_simplificada(d_corte)
 
     def momento_probable(self, As: float, d: float) -> float:
-        """Mpr (tonf-m) con fs = 1.25·fy y ϕ = 1, recalculando el bloque de compresión (E.060 21.5.4)."""
+        """Mpr (tonf-m) con fs = 1.25·fy y ϕ = 1, recalculando el bloque de compresión."""
         fs = 1.25 * self.mat.fy
         a = As * fs / (0.85 * self.mat.fc * self.sec.b)
         return As * fs * (d - a / 2.0) / 1.0e5
@@ -115,16 +114,11 @@ class DisenoCortante:
         d_corte = min(self.sec.d_sup, self.sec.d_inf)
         Vc = self.resistencia_concreto(d_corte, Vu_corte_dis if Mu_critico is not None else None,
                                        Mu_critico, As_traccion)
-        # ACI 318 18.6.5.2 (opcional, aparte de los criterios ACI): Vc = 0 en la zona de confinamiento de pórticos
-        # si el cortante sísmico es ≥ 50 % de Vu
-        vc_cero = (self.vc_cero_confinamiento and self.sistema == "porticos" and Vu_corte_dis > 0.0
-                   and max(V1_cap, V2_cap) >= 0.5 * Vu_corte_dis)
-        Vs_req = max(0.0, (Vu_corte_dis / self.phi_v) - (0.0 if vc_cero else Vc))
+        Vs_req = max(0.0, (Vu_corte_dis / self.phi_v) - Vc)
         Vs_max_norma = (2.1 * math.sqrt(self.mat.fc) * self.sec.b * d_corte) / 1000.0
 
         return {
             'Vc': Vc,
-            'Vc_conf': 0.0 if vc_cero else Vc,
             'phi_Vc': self.phi_v * Vc,
             'f_prob': f_prob,
             'V1_cap': V1_cap,

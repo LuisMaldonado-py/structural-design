@@ -550,8 +550,7 @@ class ExportadorJSONVigaContinua:
                            else est["S_trans"] if est.get("n_trans") and d_cara <= fin_trans + 1.0e-4 else est["Snc"])
                     s_cm = max(1.0, s_m * 100.0)
                     Vs = min(est["Vs_max"], Av * t.materiales.fy * est["d_corte"] / s_cm / 1000.0)
-                en_conf = est["Lo"] > 0.0 and (xl <= fin_conf or xl >= t.L_n - fin_conf)
-                phi_vn.append(PHI_CORTE * ((est.get("Vc_conf", est["Vc"]) if en_conf else est["Vc"]) + Vs))
+                phi_vn.append(PHI_CORTE * (est["Vc"] + Vs))
             Vmax = t.interpolar(x_loc, "Vmax")
             Vmin = t.interpolar(x_loc, "Vmin")
             salida.append({

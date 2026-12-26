@@ -61,6 +61,20 @@ function ModalAcerca() {
   );
 }
 
+/** Tras importar: las columnas que quedaron en .40x.40 porque su sección no trae medidas. Sigue a los parámetros de diseño. */
+function ModalColumnasSinMedidas() {
+  const avisos = useBeamStore((s) => s.edificio?.info?.columnas_sin_medidas) ?? [];
+  const seguir = () => useBeamStore.getState().abrirModal("armado");
+  return (
+    <VentanaModal titulo="Columnas sin medidas reales" ancho={470} onCerrar={seguir} maximizable={false}
+                  pie={<><div className="flex-1" /><button type="button" className="sb-btn sb-btn-primary w-[80px]" onClick={seguir}>Aceptar</button></>}>
+      <ul className="flex max-h-[50vh] flex-col gap-1.5 overflow-auto p-3 text-[11px]">
+        {avisos.map((a) => <li key={a}>{a}</li>)}
+      </ul>
+    </VentanaModal>
+  );
+}
+
 export function Modales() {
   const modal = useBeamStore((s) => s.modal), cerrar = useBeamStore((s) => s.cerrarModal);
   // Si una ventana falla, su error se muestra en un recuadro y la app sigue en pie
@@ -72,6 +86,7 @@ function ModalActivo() {
   switch (modal) {
     case "armado": return <ModalArmadoConfig />;
     case "etabs": return <ModalImportarEtabs />;
+    case "columnas_sin_medidas": return <ModalColumnasSinMedidas />;
     case "pisos": return <ModalPisosTipicos />;
     case "memoria": return <ModalReporteCalculo />;
     case "tabla": return <ModalDisenoFlexionCorte />;

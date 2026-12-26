@@ -120,8 +120,8 @@ const FORMULAS: Record<string, string> = {
   "Vu del análisis (en la cara)": "V_{u,an}",
   "Vu de diseño (el mayor)": "V_u",
   "Vu de diseño (el mayor del análisis en las caras)": "V_u",
+  "Vu de diseño (el mayor del análisis en el primer estribo)": "V_u",
   "ϕVc (fórmula detallada 11.3.2)": "\\phi V_c",
-  "ϕVc en confinamiento (Vc = 0, ACI 318 18.6.5.2)": "\\phi V_c = 0",
   "Av": "A_v",
   "Criterio de s": "s",
   "s requerido": "s",
@@ -129,9 +129,11 @@ const FORMULAS: Record<string, string> = {
   "s colocado (zona de confinamiento)": "s",
   "Vu al terminar el confinamiento": "V_u",
   "Vu en la sección crítica": "V_u",
+  "s en la sección crítica": "s",
   "s colocado (transición)": "s",
   "s colocado (resto)": "s",
   // Criterio de la separación por corte (valor de la fila «Criterio de s»)
+  "Vu ≤ ϕVc (viga chata)": "V_u \\le \\phi V_c",
   "Vu ≤ ϕVc/2 (ACI 318): s ≤ mín(16 db, 48 de, b)": "V_u \\le \\phi V_c/2:\\ s \\le \\min(16\\,d_b,\\ 48\\,d_e,\\ b)",
   "ϕVc/2 < Vu ≤ ϕVc: estribos mínimos, s ≤ mín(d/2, 60)": "\\phi V_c/2 < V_u \\le \\phi V_c:\\ s \\le \\min(d/2,\\ 60)",
   "Vu ≤ ϕVc/2: s ≤ mín(d/2, 60)": "V_u \\le \\phi V_c/2:\\ s \\le \\min(d/2,\\ 60)",
@@ -178,7 +180,6 @@ const PREFIJO: Record<string, string> = {
   "Vg = 1.25·V(CM + CV) en la cara": "",
   "Requiere A's": "Requiere ",
   "Criterio de s": "Criterio de ",
-  "ϕVc en confinamiento (Vc = 0, ACI 318 18.6.5.2)": "En 2h: ",
 };
 /** Texto después del símbolo («A_s» + « del análisis»). */
 const SUFIJO: Record<string, string> = {
@@ -196,15 +197,17 @@ const SUFIJO: Record<string, string> = {
   "Vu del análisis (en la cara)": " en la cara",
   "Vu de diseño (el mayor)": " de diseño (el mayor)",
   "Vu de diseño (el mayor del análisis en las caras)": " de diseño (el mayor del análisis en las caras)",
+  "Vu de diseño (el mayor del análisis en el primer estribo)": " de diseño (el mayor del análisis en el primer estribo)",
   "ϕVc (fórmula detallada 11.3.2)": " (fórmula detallada, 11.3.2)",
-  "ϕVc en confinamiento (Vc = 0, ACI 318 18.6.5.2)": " (ACI 318 18.6.5.2)",
   "s requerido": " requerido",
   "s máx. en confinamiento": " en confinamiento",
   "s colocado (zona de confinamiento)": " colocado en 2h",
   "Vu al terminar el confinamiento": " al terminar el confinamiento",
   "Vu en la sección crítica": " en la sección crítica",
+  "s en la sección crítica": " en la sección crítica",
   "s colocado (transición)": " colocado (transición)",
   "s colocado (resto)": " colocado (resto)",
+  "Vu ≤ ϕVc (viga chata)": " (viga chata)",
   "Vu ≤ ϕVc/2 (ACI 318): s ≤ mín(16 db, 48 de, b)": " (ACI 318)",
   "Aoh, área al eje del estribo": ", área al eje del estribo",
   "Ph, perímetro al eje del estribo": ", perímetro al eje del estribo",
@@ -265,7 +268,7 @@ function TablasTramo({ bloque, sistema, parte, conD = true, estribos, n }: {
   const conZonas = conCapacidad && !cf.vigaChata;   // dentro y fuera de la zona de confinamiento, cada una con su título
   const diseno: ReactNode[][] = [
     ...(conZonas ? [[<i key="t">Zona de confinamiento</i>, "", ""]] : []),
-    [formula(conCapacidad ? "Vu de diseño (el mayor)" : "Vu de diseño (el mayor del análisis en las caras)"), "tonf", corte[iVu][g]],
+    [formula(conCapacidad ? "Vu de diseño (el mayor)" : `Vu de diseño (el mayor del análisis en ${cf.sinConf ? "el primer estribo" : "las caras"})`), "tonf", corte[iVu][g]],
     ...enConf.map((f): ReactNode[] => [f[0] === "s máx. en confinamiento" ? sMaxConf : formula(f[0]), f[1], valor(f)]),
     ...(conZonas && bloque.filasFuera.length ? [
       [<i key="t">Fuera de la zona de confinamiento</i>, "", ""],

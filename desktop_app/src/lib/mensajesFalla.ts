@@ -157,6 +157,18 @@ const REGLAS: Regla[] = [
     "",
     { clave: "v_resto", zona: "estribos", lado: "centro" },
   ]],
+  [/^ϕVn ≥ Vu en todo el tramo/, (_, c) => [
+    `No resiste el cortante: resiste ${c.val} tonf y necesita ${c.lim} tonf.`,
+    "Reduce la separación de estribos o usa un diámetro mayor.",
+    "",
+    { clave: "v_tramo", zona: "estribos" },
+  ]],
+  [/^Estribos: s ≤/, (_, c) => [
+    `Estribos muy separados: cada ${c.val} cm y el máximo es ${c.lim} cm.`,
+    "Reduce la separación.",
+    "",
+    { clave: "resto", zona: "estribos", lado: "centro" },
+  ]],
   [/^Av ≥ Av mín/, (_, c) => [
     `Muy pocos estribos: están cada ${c.val} cm y el máximo es ${c.lim} cm.`,
     "Reduce la separación o usa un estribo de mayor diámetro.",
@@ -174,6 +186,12 @@ const REGLAS: Regla[] = [
     "Aumenta el ancho, el peralte o la resistencia del concreto.",
     "",
     { clave: "vs_max", zona: "tramo" },
+  ]],
+  [/^Torsión: s ≤/, (_, c) => [
+    `Estribos muy separados para la torsión: cada ${c.val} cm y el máximo es ${c.lim} cm.`,
+    "Reduce la separación o usa un diámetro mayor.",
+    "",
+    { clave: "s_torsion", zona: "estribos" },
   ]],
   [/^Torsión/, () => [
     "La torsión supera lo que admite la sección.",

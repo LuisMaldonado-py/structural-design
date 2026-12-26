@@ -24,7 +24,8 @@ export async function disenarColumnas(nivel?: string): Promise<void> {
   const b = useBeamStore.getState();
   b.setMensaje(`Diseñando columnas${nivel ? ` de ${nivel}` : " del edificio"}…`);
   try {
-    b.setMensaje(await useColumnStore.getState().disenarTodas(nivel));
+    const m = await useColumnStore.getState().disenarTodas(nivel);
+    if (m) b.setMensaje(m);                                  // vacío: se abrió otro modelo
   } catch (e) {
     b.setMensaje(`Error: ${e instanceof Error ? e.message : String(e)}`);
   } finally {
@@ -335,6 +336,7 @@ export function Toolbar() {
   const hayCimentacion = useCimentacionStore((c) => c.zapatas.length > 0 && resultadoVigente(c));   // Verificar / Proponer al día
   const losas = s.modoDiseno === "losas";
   const hayLosas = useLosaStore((c) => !!losasVigentes(nivelPatronLosas(s.nivel, c), c));                              // Diseñar al día
+  const maestroLosas = losas ? (n: string) => nivelPatronLosas(n, useLosaStore.getState()) : undefined;   // solo se recorren los pisos maestros
   const alb = s.modoDiseno === "albanileria";
   const hayAlbanileria = useAlbanileriaStore((c) => !!albanileriaVigente(c));
   const esc = s.modoDiseno === "escaleras";
@@ -368,8 +370,8 @@ export function Toolbar() {
         </select>
       </label>
       <Separador />
-      <BotonHerramienta titulo="Nivel superior" deshabilitado={enDiseno || cim} onClick={() => s.moverNivel(1)}><ChevronUp size={13} strokeWidth={1.6} /></BotonHerramienta>
-      <BotonHerramienta titulo="Nivel inferior" deshabilitado={enDiseno || cim} onClick={() => s.moverNivel(-1)}><ChevronDown size={13} strokeWidth={1.6} /></BotonHerramienta>
+      <BotonHerramienta titulo="Nivel superior" deshabilitado={enDiseno || cim} onClick={() => s.moverNivel(1, maestroLosas)}><ChevronUp size={13} strokeWidth={1.6} /></BotonHerramienta>
+      <BotonHerramienta titulo="Nivel inferior" deshabilitado={enDiseno || cim} onClick={() => s.moverNivel(-1, maestroLosas)}><ChevronDown size={13} strokeWidth={1.6} /></BotonHerramienta>
       <Separador />
       <BotonHerramienta titulo="Nueva ventana de vista" onClick={() => s.nuevaVista()}>+</BotonHerramienta>
       <BotonHerramienta titulo="Planta" activo={tipoActiva === "planta"} onClick={() => s.setTipoVista("planta")}>pln</BotonHerramienta>

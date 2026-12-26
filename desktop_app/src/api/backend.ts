@@ -78,14 +78,14 @@ async function json<T>(ruta: string): Promise<T> {
 
 const CRITERIOS_FIJOS = {
   criterio_corte: "envolvente_exacta", luz_cortante: "libre", anclaje_placas: "anclado_ld", chatas_gravedad: true,
-  h_max_viga_chata: H_MAX_VIGA_CHATA, s_estribo_montaje: 0.25, vc_cero_confinamiento: false, factor_07_gancho: true,
+  h_max_viga_chata: H_MAX_VIGA_CHATA, s_estribo_montaje: 0.25, factor_07_gancho: true,
 } as const;
 
 /** `sistemas`: pórticos que no se diseñan con el sistema de su dirección (solo gravedad), ver lib/sistemaViga. */
 const paramsConfig = (c: ConfigProyecto, sistemas?: Record<string, SistemaEstructural>) => ({
   // Criterios fijos del proyecto (ya no se eligen en Parámetros de diseño; un proyecto guardado antes puede traer otros):
   // corte exacto, luz libre en el cortante por capacidad, acero anclado en placas (cada apoyo se cambia con clic derecho),
-  // tramos chatos (h ≤ 25 cm, r = 3 cm, montaje @.25) siempre por gravedad, Vc en toda la luz y ldg × 0.7 en el nudo.
+  // tramos chatos (h ≤ 25 cm, r = 3 cm, montaje @.25) siempre por gravedad y ldg × 0.7 en el nudo.
   // El × 1.25 de albañilería, solo en el sistema mixto y si se marcó
   config: { ...c.armado, ...CRITERIOS_FIJOS, rec_libre_chata: 3, amplificar_albanileria: amplificaAlbanileria(c) },
   sistema_x: c.sistema_x, sistema_y: c.sistema_y, sistemas: sistemas ?? {},

@@ -309,8 +309,8 @@ function PlantaNivel() {
         .on("drag", function (ev) {
           px += ev.dx;
           py += ev.dy;
-          const tol = 8 / (K * (transformRef.current?.k ?? 1));
-          res = ev.sourceEvent?.altKey ? { dx: px / K, dy: -py / K, guias: [] } : alinear(caja, px / K, -py / K, lineas, tol);
+          const px1 = 1 / (K * (transformRef.current?.k ?? 1));      // m por píxel de pantalla
+          res = ev.sourceEvent?.altKey ? { dx: px / K, dy: -py / K, guias: [] } : alinear(caja, px / K, -py / K, lineas, 8 * px1, 3 * px1);
           d3.select(this).attr("transform", `translate(${res.dx * K},${-res.dy * K})`);
           gGuias.selectAll("*").remove();
           res.guias.forEach((g) => {
@@ -320,12 +320,13 @@ function PlantaNivel() {
             gGuias.append("text").attr("x", X(a[0]) + 3).attr("y", Y(a[1]) - 3).attr("font-size", 0.15 * K).attr("fill", "var(--sb-select)").text(g.etiqueta);
           });
           gGuias.append("text").attr("x", X(caja.x1 + res.dx) + 4).attr("y", Y(caja.y1 + res.dy) - 4).attr("font-size", 0.15 * K).attr("fill", "var(--sb-select)")
-            .text(`Δx ${res.dx.toFixed(2)}  Δy ${res.dy.toFixed(2)} m`);
+            .text(`Δx ${res.dx.toFixed(3)}  Δy ${res.dy.toFixed(3)} m`);
         })
         .on("end", function () {
           gGuias.selectAll("*").remove();
           d3.select(this).style("cursor", "move").attr("fill-opacity", 1).attr("transform", null);
-          if (Math.hypot(px, py) > 3) moverColumna(c.id, res.dx, res.dy, res.guias.map((g) => g.etiqueta).join(" · "));
+          // Menos de 3 px de pantalla es un clic; el desplazamiento en sí puede ser de milímetros
+          if (Math.hypot(px, py) * (transformRef.current?.k ?? 1) > 3 && Math.hypot(res.dx, res.dy) > 1e-6) moverColumna(c.id, res.dx, res.dy, res.guias.map((g) => g.etiqueta).join(" · "));
         });
     };
     const off = (id: string) => offsets[id] ?? { dx: 0, dy: 0 };

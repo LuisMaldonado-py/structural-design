@@ -13,6 +13,7 @@ import { useAlbanileriaStore } from "../store/useAlbanileriaStore";
 import { useEscaleraStore } from "../store/useEscaleraStore";
 import { escritorio } from "../store/vistaPanel";
 import { FUNCIONES, modoDisponible } from "./funciones";
+import { clavePierDe } from "./pierMuro";
 import { modoDelSistema, sistemasColumna } from "./sistemaProyecto";
 import { gruposPisosVigentes } from "./pisosEtabs";
 import type { ModoDiseno } from "../types/beamDTO";
@@ -34,6 +35,8 @@ const elegir = (o: object, claves: readonly string[]): Record<string, unknown> =
   Object.fromEntries(claves.map((k) => [k, (o as Record<string, unknown>)[k]]));
 
 let restaurando = false;
+/** Placas que se están diseñando al abrir su proyecto: lo que escriben no es un cambio del usuario. */
+let abriendoPlaca = 0;
 
 const nombreDeRuta = (ruta: string) => ruta.split(/[\\/]/).pop() ?? ruta;
 
@@ -50,7 +53,7 @@ function contenido(): string {
     losas: (({ niveles, secciones, config, tipicos }) => ({ niveles, secciones, config, tipicos }))(useLosaStore.getState()),
     albanileria: (({ config, ajustes, areas, linderos, clases }) => ({ config, ajustes, areas, linderos, clases }))(useAlbanileriaStore.getState()),
     escaleras: (({ escaleras, config, plano }) => ({ escaleras, config, plano }))(useEscaleraStore.getState()),
-    abierto: { viga: b.detalladoAbierto ? b.vigaActiva : null, columna: b.columnaAbierta ? c.columnaActiva : null, muro: m.muroActivo, pestana: b.pestanaIzq },
+    abierto: { viga: b.detalladoAbierto ? b.vigaActiva : null, columna: b.columnaAbierta ? c.columnaActiva : null, muro: m.muroActivo, muroAlb: useAlbanileriaStore.getState().muroActivo, pestana: b.pestanaIzq },
     ventanas: escritorio.guardar(),
   });
 }
@@ -79,7 +82,7 @@ export async function restaurarProyecto(texto: string, ruta: string): Promise<vo
     losas?: Parameters<ReturnType<typeof useLosaStore.getState>["cargar"]>[0];
     albanileria?: Parameters<ReturnType<typeof useAlbanileriaStore.getState>["cargar"]>[0];
     escaleras?: Parameters<ReturnType<typeof useEscaleraStore.getState>["cargar"]>[0];
-    abierto?: { viga: string | null; columna: string | null; muro?: string | null; pestana: string }; ventanas?: unknown;
+    abierto?: { viga: string | null; columna: string | null; muro?: string | null; muroAlb?: string | null; pestana: string }; ventanas?: unknown;
   };
   try { d = JSON.parse(texto) as typeof d; } catch { throw new Error("el archivo no es un proyecto válido"); }
   if (d.tipo !== TIPO || !d.edificio || !d.vigas || !d.columnas) throw new Error("el archivo no es un proyecto de STRUCTURAL DESIGN");
@@ -110,19 +113,27 @@ export async function restaurarProyecto(texto: string, ruta: string): Promise<vo
     const sistemas = (vigas.config ?? useBeamStore.getState().config) as Parameters<typeof modoDelSistema>[1];
     useColumnStore.setState((s) => ({ config: { ...s.config, ...sistemasColumna(sistemas) } }));
     if (typeof vigas.modoDiseno === "string" && (!modoDisponible(vigas.modoDiseno as ModoDiseno) || !modoDelSistema(vigas.modoDiseno as ModoDiseno, sistemas))) vigas.modoDiseno = "vigas";
-    // Sin «Proyecto E.060 (2026)»: un proyecto guardado con él se abre con la E.060 (2009)
+    // Sin «E.060 (2026)»: un proyecto guardado con él se abre con la E.060 (2009)
     const cfg = vigas.config as { armado?: { norma_e060?: string } } | undefined;
     if (!FUNCIONES.proyectoE060 && cfg?.armado?.norma_e060 === "2019") cfg.armado.norma_e060 = "2009";
     const enEscaleras = vigas.modoDiseno === "escaleras";      // se entra al final, con las vistas ya puestas
+    // El panel de placa o de albañilería que estaba abierto (el de la viga y el de la columna los abre su diseño, al final)
+    const paneles = (d.ventanas as { panels?: Record<string, unknown> } | undefined)?.panels ?? {};
+    const muroAbierto = vigas.modoDiseno === "placas" && !!d.abierto?.muro && "muro" in paneles;
+    const placa = muroAbierto ? d.edificio.placas.find((p) => `${p.nivel}|${p.label}` === d.abierto?.muro) : undefined;
+    const muroAlb = d.abierto?.muroAlb, albanileriaAbierta = vigas.modoDiseno === "albanileria" && !!muroAlb && "albanileria" in paneles;
+    const alFrente = (muroAbierto && d.abierto?.pestana === "muro") || (albanileriaAbierta && d.abierto?.pestana === "albanileria");
     if (enEscaleras) vigas.modoDiseno = "vigas";
     useBeamStore.setState({
-      casosDeflexion: {}, armadoFijo: {}, montajeApagado: {},
+      // Lo que el archivo no traiga no se hereda del proyecto anterior
+      casosDeflexion: {}, armadoFijo: {}, montajeApagado: {}, ediciones: {}, edicionesEstribos: {}, ignoradas: {}, offsetsApoyos: {}, resumen: {}, gruposEjes: {},
       ...vigas,
+      lapizPrevio: {}, lapizFuturo: {}, erroresVigas: {}, error: null,
       edificioOriginal: d.edificio, edificio: filtrarEdificioPorSecciones(d.edificio, new Set(excluidas)),
-      // Proyectos sin pisos típicos elegidos: los de ETABS
       gruposPisos: gruposPisosVigentes(d.edificio, (vigas.gruposPisos as Record<string, string> | undefined) ?? {}),
-      disenos: {}, historial: {}, vigaActiva: null, vigaHover: null, detalladoAbierto: false, columnaAbierta: false, pestanaIzq: "planta",
-      elementoActivo: null, columnaMovil: null, modal: null,
+      disenos: {}, historial: {}, vigaActiva: null, vigaHover: null, detalladoAbierto: false, columnaAbierta: false, muroAbierto, zapataAbierta: false,
+      franjaAbierta: false, albanileriaAbierta, escaleraAbierta: false, pestanaIzq: alFrente ? d.abierto?.pestana : "planta",
+      elementoActivo: placa ? clavePierDe(d.edificio.placas, placa.id) : null, columnaMovil: null, modal: null,
       proyecto: { ruta: window.structuralBeam ? ruta : null, nombre: nombreDeRuta(ruta), cambios: false },
       mensaje: `Proyecto abierto: ${nombreDeRuta(ruta)}`,
     } as Partial<ReturnType<typeof useBeamStore.getState>>);
@@ -130,15 +141,22 @@ export async function restaurarProyecto(texto: string, ruta: string): Promise<vo
     useCimentacionStore.getState().cargar(d.cimentacion);
     useLosaStore.getState().cargar(d.losas);
     useAlbanileriaStore.getState().cargar(d.albanileria);
+    if (muroAlb) useAlbanileriaStore.getState().setMuroActivo(muroAlb);
     useEscaleraStore.getState().cargar(d.escaleras);
     if (enEscaleras) useBeamStore.getState().aplicarModoDiseno("escaleras");
   } finally {
     restaurando = false;
   }
+  const sigue = () => useBeamStore.getState().edificioOriginal === d.edificio;      // false: mientras tanto se abrió otro
   if (d.abierto?.viga) await useBeamStore.getState().seleccionarViga(d.abierto.viga);
-  if (d.abierto?.columna) await useBeamStore.getState().abrirColumna(d.abierto.columna);
-  if (d.abierto?.muro) await useMuroStore.getState().seleccionar(d.abierto.muro);
+  if (sigue() && d.abierto?.columna) await useBeamStore.getState().abrirColumna(d.abierto.columna);
+  if (!sigue()) return;
+  const b = useBeamStore.getState();
+  if (!b.vistas.length && !b.detalladoAbierto && !b.columnaAbierta && !b.muroAbierto && !b.albanileriaAbierta && !b.escaleraAbierta) b.nuevaVista("planta");
   useBeamStore.setState((s) => ({ proyecto: { ...s.proyecto, cambios: false } }));
+  if (!d.abierto?.muro) return;
+  abriendoPlaca += 1;
+  try { await useMuroStore.getState().seleccionar(d.abierto.muro); } finally { abriendoPlaca -= 1; }
 }
 
 /** Antes de reemplazar el proyecto (abrir otro, importar, cargar el ejemplo): si hay cambios sin guardar, se confirma. */
@@ -162,7 +180,7 @@ useBeamStore.subscribe((s, p) => {
     || s.config !== p.config || s.gruposPisos !== p.gruposPisos || s.gruposEjes !== p.gruposEjes || s.seccionesExcluidas !== p.seccionesExcluidas) marcar();
 });
 useColumnStore.subscribe((s, p) => { if (s.ediciones !== p.ediciones || s.ignoradas !== p.ignoradas || s.config !== p.config) marcar(); });
-useMuroStore.subscribe((s, p) => { if (s.secciones !== p.secciones || s.cargas !== p.cargas || s.opciones !== p.opciones || s.materiales !== p.materiales) marcar(); });
+useMuroStore.subscribe((s, p) => { if (!abriendoPlaca && (s.secciones !== p.secciones || s.cargas !== p.cargas || s.opciones !== p.opciones || s.materiales !== p.materiales)) marcar(); });
 useCimentacionStore.subscribe((s, p) => { if (s.zapatas !== p.zapatas || s.vigas !== p.vigas || s.seccionesZapata !== p.seccionesZapata || s.seccionesViga !== p.seccionesViga || s.config !== p.config) marcar(); });
 useLosaStore.subscribe((s, p) => { if (s.niveles !== p.niveles || s.secciones !== p.secciones || s.config !== p.config || s.tipicos !== p.tipicos) marcar(); });
 useAlbanileriaStore.subscribe((s, p) => { if (s.config !== p.config || s.ajustes !== p.ajustes || s.areas !== p.areas || s.linderos !== p.linderos || s.clases !== p.clases) marcar(); });

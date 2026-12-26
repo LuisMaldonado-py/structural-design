@@ -130,9 +130,11 @@ export function ModalImportarEtabs() {
       ...(casos.length ? { casos_asignados, envolvente_propia: true } : {}),
     });
     // Recién importado: planta a la izquierda y 3D a la derecha; se revisan los parámetros de diseño antes de diseñar
+    // (primero, si las hay, las columnas que quedaron sin sus medidas)
     if (ok) {
       escritorio.reiniciar();
-      useBeamStore.getState().abrirModal("armado");
+      const s = useBeamStore.getState();
+      s.abrirModal(s.edificio?.info?.columnas_sin_medidas?.length ? "columnas_sin_medidas" : "armado");
     }
     else setAviso(useBeamStore.getState().error ?? "No se pudo importar el modelo.");
   };

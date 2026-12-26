@@ -104,12 +104,12 @@ export function PlantaLosa() {
   const abrirFranja = useBeamStore((s) => s.abrirFranja);
   const abrirModal = useBeamStore((s) => s.abrirModal);
   const modoBackend = useBeamStore((s) => s.modo);
-  const { id: vista, nivel, vis } = useVistaPanel();
+  const { id: vista, nivel: nivelPanel, vis } = useVistaPanel();
   const st = useLosaStore();
+  const nivel = nivelPatronLosas(nivelPanel, st);   // en un piso típico, la planta es la de su maestro
   const v = vistaLosa(st, vista);
   // Lo que muestra esta ventana: sin un diseño vigente solo hay «Modelo» (y se puede editar sin volver a diseñar)
-  // (en un piso típico, el diseño es el de su patrón)
-  const mostrar = resultadoVigente(nivelPatronLosas(nivel, st), st) || v.mostrar === "3d" ? v.mostrar : "modelo";
+  const mostrar = resultadoVigente(nivel, st) || v.mostrar === "3d" ? v.mostrar : "modelo";
   const editable = mostrar === "modelo";            // solo «Modelo» se edita: de él salen todas las demás vistas
   // «3D» reemplaza el svg de la planta: al volver, el zoom, los clics y el encuadre se enganchan al svg nuevo
   const conPlanta = mostrar !== "3d";
@@ -140,11 +140,11 @@ export function PlantaLosa() {
   const panosPol = useMemo(() => modelo.panos.map((p) => p.poligono), [modelo.panos]);
   const sistemas = useBeamStore((s) => `${s.config.sistema_x}|${s.config.sistema_y}`), colorArea = useBeamStore((s) => s.colorArea);
   const claseMuro = useMemo(() => { const r = reglaMuroAlb(useBeamStore.getState().config, colorArea); return (p: Parameters<typeof r>[0]) => (r(p) ? "alb" : "conc"); }, [sistemas, colorArea]); // eslint-disable-line react-hooks/exhaustive-deps
-  // En pisos típicos el plano es el del piso patrón, con el título de todo el grupo
+  // En pisos típicos, el título del plano es el de todo el grupo
   const hoja = useMemo(() => (ed && mostrar === "plano" ? hojaLosasPiso(nivel, st, { ed, offs: offsets, esAlb: reglaMuroAlb(useBeamStore.getState().config, colorArea) }) : null),
     [ed, mostrar, nivel, offsets, st.niveles, st.resultados, st.secciones, st.config, st.tipicos, sistemas, colorArea]); // eslint-disable-line react-hooks/exhaustive-deps
   // «Armado»: el mismo acero del plano de AutoCAD, con los colores de la app
-  const armado = useMemo(() => (res && mostrar === "armado" ? armadoLosas(res, st.secciones, apoyos) : null), [res, mostrar, st.secciones, apoyos]);
+  const armado = useMemo(() => (res && mostrar === "armado" ? armadoLosas(res, st.secciones, apoyos, modelo.panos) : null), [res, mostrar, st.secciones, apoyos, modelo.panos]);
   const herrRef = useRef(herramienta);
   herrRef.current = herramienta;
   const [cursor, setCursor] = useState<P2 | null>(null);

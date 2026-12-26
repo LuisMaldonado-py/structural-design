@@ -109,17 +109,13 @@ export function ModalArmadoConfig() {
                 "• Muros o dual I (21.4.4.4): d/4, sin necesidad de bajar de 15 cm; 10 db; 24 de; 30 cm.",
                 "• Pórticos o dual II (21.5.3.2): d/4; 8 db; 24 de; 30 cm.",
               ]} />
-              <OpcionNorma etiqueta="Proyecto E.060 (2026)" marcada={a.norma_e060 === "2019"} onCambio={() => setA({ norma_e060: "2019" })} deshabilitada={!FUNCIONES.proyectoE060} lineas={[
-                "Proyecto de actualización, no oficial. ld y ganchos con las constantes del ACI 318 (6.6/5.3 y 17.2).",
-                "Separación de estribos en la zona de confinamiento de vigas:",
-                "• Muros o dual I: d/4; 8 db; 24 de; 30 cm.",
-                "• Pórticos o dual II: d/4; 6 db; 15 cm.",
+              <OpcionNorma etiqueta="E.060 (2026)" marcada={a.norma_e060 === "2019"} onCambio={() => setA({ norma_e060: "2019" })} deshabilitada={!FUNCIONES.proyectoE060} lineas={[
+                "Aún no disponible.",
               ]} />
               <OpcionNorma etiqueta="Criterios ACI 318" marcada={a.criterios_aci} onCambio={(v) => setA({ criterios_aci: v })} lineas={[
                 "Se suman a la E.060 elegida. Solo estos criterios:",
-                "• As mínimo: máx(0.7√f'c, 14.06)·b·d/fy. Sin marcar (E.060): máx(0.7√f'c·b·d/fy, As de 1.2·Mcr).",
+                "• As mínimo: máx(0.7√f'c, 14)·b·d/fy. Sin marcar (E.060): máx(0.7√f'c·b·d/fy, As de 1.2·Mcr).",
                 "• Estribos con Vu ≤ ϕVc/2: s = mín(16 db, 48 de, b).",
-                "• Mpr en pórticos o dual II: con fs = 1.25 fy y ϕ = 1, recalculando el bloque de compresión. Sin marcar: 1.25·Mn.",
               ]} />
             </div>
           </Seccion>
@@ -213,7 +209,14 @@ export function ModalArmadoConfig() {
             </div>
           </Seccion>
 
-          <Seccion titulo="Resistencia a cortante del concreto">
+          <Seccion titulo="Cortante">
+            <Fila etiqueta="Mpr del cortante" ancho={100}>
+              <select className="sb-input w-[150px]" value={a.mpr_por_fy ? "fy" : "Mn"} onChange={(e) => setA({ mpr_por_fy: e.target.value === "fy" })}>
+                <option value="Mn">1.25·Mn (E.060)</option>
+                <option value="fy">Con 1.25·fy y ϕ = 1</option>
+              </select>
+              <InfoTip texto="Solo en pórticos y dual II. E.060 21.5.4.1: Mpr = 1.25·Mn. La otra opción recalcula el bloque de compresión con fs = 1.25·fy y ϕ = 1. En muros y dual I se usa Mn." />
+            </Fila>
             <label className="flex items-center gap-1.5 text-[11px]">
               <input type="checkbox" className="sb-check" checked={a.formula_vc === "detallada"} onChange={(e) => setA({ formula_vc: e.target.checked ? "detallada" : "simplificada" })} />
               Vc por el método detallado (E.060 11.3.2.1)

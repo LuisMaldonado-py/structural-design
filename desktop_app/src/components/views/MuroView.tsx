@@ -1634,7 +1634,6 @@ const ORDEN_CASOS = [180, 0, 90, 270];
 function PanelBordes({ r }: { r: ResultadoMuro }) {
   const [ref, { w, h }] = useTamano<HTMLDivElement>();
   const planos = [...r.bordes.planos].sort((a, b) => ORDEN_CASOS.indexOf(a.theta) - ORDEN_CASOS.indexOf(b.theta));
-  const k = r.bordes.factor ?? 1;
   const cols = w >= 640 ? 2 : 1;
   // Una placa larga y delgada en un caso ±2 no llena un panel alto: el caso toma el alto de su dibujo (sección a lo ancho,
   // cotas y deformaciones), sin franjas vacías arriba y abajo; los casos ±3 siguen llenando el panel
@@ -1644,7 +1643,7 @@ function PanelBordes({ r }: { r: ResultadoMuro }) {
   return (
     <div ref={ref} className="sb-scroll h-full overflow-auto">
       <div className="sticky top-0 z-[1] border-b border-[var(--sb-border)] bg-[var(--sb-panel)] px-2 py-[3px] text-[10px]">
-        δu/hm = {r.bordes.delta_hm.toFixed(4)}{k !== 1 ? ` · k = ${k}` : ""}
+        δu/hm = {r.bordes.delta_hm.toFixed(4)}{(r.bordes.factor ?? 1) !== 1 ? ` · c lím con ${r.bordes.factor}·δu/hm` : ""}
       </div>
       {!planos.length && <div className="p-3 text-[11px] text-[var(--sb-text-dim)]">Sin combinaciones sísmicas: no se evalúan bordes.</div>}
       <div className="grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
@@ -2021,12 +2020,12 @@ function TablaCargas({ id, sub }: { id: string; sub?: SubseccionDiseno }) {
                                       onBlur={(e) => { const v = Number(e.target.value.replace(",", ".")); ms.setOpciones({ [k]: e.target.value.trim() && v > 0 ? v : null }); }} />)}
           </span>;
         })}
-        {op && par("Bordes: c lím", (
-          <select className="sb-input" value={op.factor_desplazamiento ?? 1} title="Límite de c de los elementos de borde: lm / (600·k·δu/hm)"
-                  onChange={(e) => ms.setOpciones({ factor_desplazamiento: Number(e.target.value) })}>
-            <option value={1}>E.060-2009 (k = 1)</option><option value={1.5}>ACI 318-19 / propuesta E.060 (k = 1.5)</option>
-          </select>
-        ))}
+        {op && (
+          <label className="flex items-center gap-1" title="Bordes: c lím = lm / (600·1.5·δu/hm). Sin marcar: lm / (600·δu/hm)">
+            <input type="checkbox" className="sb-check" checked={op.amplificar_deriva_bordes !== false} onChange={(e) => ms.setOpciones({ amplificar_deriva_bordes: e.target.checked })} />
+            <span className="text-[var(--sb-text-dim)]">1.5·δu/hm en c lím</span>
+          </label>
+        )}
         {op && (
           <label className="flex items-center gap-1" title="Método de esfuerzos (E.060 21.9.7.5): borde si σu ≥ 0.2·f'c, con el σu leído de un modelo con la placa discretizada">
             <input type="checkbox" className="sb-check" checked={op.esfuerzo_manual === true} onChange={(e) => ms.setOpciones({ esfuerzo_manual: e.target.checked })} />

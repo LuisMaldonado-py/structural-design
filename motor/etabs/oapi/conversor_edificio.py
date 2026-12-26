@@ -38,6 +38,8 @@ TOL_EJE = 0.10                    # m, desplazamiento máximo entre ejes de viga
 TOL_CONTIGUO = 0.05               # m, separación máxima entre barras encadenadas
 TOL_APOYO = 0.03                  # m, holgura para detectar y fusionar apoyos
 LN_MINIMA = 0.30                  # m, tramos más cortos se absorben en el apoyo
+LADO_SIN_MEDIDAS = 0.40           # m, lado de una columna cuya sección no trae medidas (siempre con aviso)
+TIPO_SECTION_DESIGNER = 13        # eFramePropType.SD
 ESPESOR_REAL_MEMBRANA = 0.10      # m: una membrana más delgada solo reparte carga (un aligerado); desde aquí es una maciza
 N_ESTACIONES = 21
 CAMPOS_FUERZA = ("estaciones", "P_max", "P_min", "V2_max", "V2_min", "V3_max", "V3_min",
@@ -230,6 +232,7 @@ class ConversorEdificio:
         self.advertencias: List[str] = []
         self.sin_geometria: List[str] = []           # secciones de viga cuya forma no se leyó de ETABS
         self.avisos_materiales: Dict[str, str] = {}   # uno por material (o sección sin material)
+        self.columnas_sin_medidas: Dict[str, List[str]] = {}   # sección → columnas que quedaron en .40x.40
 
     @classmethod
     def convertir(cls, modelo: ModeloEtabs, config: Optional[ConfiguracionArmado] = None, reacciones_muros: bool = False) -> EdificioDTO:
@@ -282,8 +285,9 @@ class ConversorEdificio:
             "desplazamiento_tope_piers": dict(getattr(self.m.fuerzas, "desplazamiento_tope_piers", {}) or {}) if self.m.fuerzas else {},
             "factores_sismo": dict(getattr(self.m.fuerzas, "factores_sismo", {}) or {}) if self.m.fuerzas else {},
             "avisos_materiales": list(self.avisos_materiales.values()),
-            # Primero, las vigas cuya sección no se leyó: la app solo diseña vigas rectangulares
-            "advertencias": ([self._aviso_sin_geometria()] if self.sin_geometria else []) + (list(self.avisos_materiales.values()) + list(meta.advertencias) + self.advertencias)[:60],
+            "columnas_sin_medidas": self._avisos_columnas(),
+            # Primero, las columnas y vigas cuya sección no se leyó (la app solo diseña vigas rectangulares)
+            "advertencias": self._avisos_columnas() + ([self._aviso_sin_geometria()] if self.sin_geometria else []) + (list(self.avisos_materiales.values()) + list(meta.advertencias) + self.advertencias)[:60],
         }
         nombre = meta.nombre or (meta.archivo.replace("\\", "/").split("/")[-1].rsplit(".", 1)[0] if meta.archivo else "Modelo ETABS")
         return EdificioDTO(nombre=nombre, fuente="etabs", niveles=niveles, ejes=ejes, columnas=columnas,
@@ -385,14 +389,44 @@ class ConversorEdificio:
     def _dims_columna(self, b: BarraModelo) -> Tuple[float, float]:
         """(dimensión según el eje local 2, según el eje local 3) en m: t3 y t2 de la sección."""
         sec = self.secciones.get(b.seccion)
-        t3 = sec.t3 if sec and sec.t3 > 0 else 0.40
-        t2 = sec.t2 if sec and sec.t2 > 0 else t3
-        return t3, t2
+        if sec is None or sec.t3 <= 0:
+            return LADO_SIN_MEDIDAS, LADO_SIN_MEDIDAS
+        return sec.t3, sec.t2 if sec.t2 > 0 else sec.t3
+
+    def _avisos_columnas(self) -> List[str]:
+        """«Columnas C1, C2: la sección «P-01» es de Section Designer y no se leen sus medidas; se usa .40x.40. …»"""
+        out: List[str] = []
+        for nombre, cols in self.columnas_sin_medidas.items():
+            sec = self.secciones.get(nombre)
+            tipo = sec.tipo_etabs if sec is not None else 0
+            motivo = ("es de Section Designer y no se leen sus medidas" if tipo == TIPO_SECTION_DESIGNER
+                      else "no trae medidas en ETABS" if tipo in (0, 8, 9, 28, 35) else "no es rectangular, circular, T ni L")
+            varias = len(cols) > 1
+            out.append(f"{'Columnas' if varias else 'Columna'} {', '.join(cols[:8])}{'…' if len(cols) > 8 else ''}: la sección "
+                       f"«{nombre or '(sin nombre)'}» {motivo}; se usa .40x.40, que no es su medida real. "
+                       f"{'Revíselas' if varias else 'Revísela'} antes de diseñar.")
+        return out
+
+    @staticmethod
+    def _lados(sec: SeccionFrameModelo, b: BarraModelo) -> Tuple[int, int]:
+        """Lado (±1) del ala según el eje local 2 y del alma de la L según el 3, con los espejos de la sección y el de la
+        barra (punto de inserción)."""
+        if sec.forma == "T":
+            return (-1 if sec.espejo3 else 1), 0
+        return (1 if sec.espejo3 else -1), (-1 if sec.espejo2 != b.espejo2 else 1)
+
+    def _centroide(self, sec: Optional[SeccionFrameModelo], b: BarraModelo) -> Tuple[float, float]:
+        """Centroide de una T o L respecto al centro de su caja, según los ejes locales 2 y 3 (m); (0, 0) en las demás."""
+        if sec is None or sec.forma not in ("T", "L") or not (sec.tf > 0 and sec.tw > 0):
+            return 0.0, 0.0
+        s2, s3 = self._lados(sec, b)
+        ala, alma = sec.t2 * sec.tf, (sec.t3 - sec.tf) * sec.tw
+        return (s2 * (ala * (sec.t3 - sec.tf) - alma * sec.tf) / 2 / (ala + alma), s3 * alma * (sec.t2 - sec.tw) / 2 / (ala + alma))
 
     def _forma_columna(self, b: BarraModelo) -> Tuple[str, Dict[str, float]]:
         """Forma real de la sección ("R", "C", "T" o "L") y sus dimensiones en cm, en ejes de la sección (local 2 = X).
 
-        Las formas no soportadas (I, tubo, general) se dibujan como su rectángulo envolvente.
+        Las formas no soportadas (I, tubo, Section Designer) van en .40x.40 con aviso (`_avisos_columnas`).
         """
         sec = self.secciones.get(b.seccion)
         if sec is None or sec.forma == "rectangular":
@@ -400,10 +434,16 @@ class ConversorEdificio:
         t3, t2, tf, tw = sec.t3 * 100, sec.t2 * 100, sec.tf * 100, sec.tw * 100
         if sec.forma == "circular":
             return "C", {"D": round(t3, 2)}
-        if sec.forma == "T" and tf > 0 and tw > 0:
-            return "T", {"bf": round(t2, 2), "h": round(t3, 2), "tf": round(tf, 2), "bw": round(tw, 2), "giro": 90}
-        if sec.forma == "L" and tf > 0 and tw > 0:
-            return "L", {"bx": round(t3, 2), "by": round(t2, 2), "ty": round(tw, 2), "tx": round(tf, 2), "giro": 0}
+        if sec.forma in ("T", "L") and tf > 0 and tw > 0:
+            t3, t2, tf, tw = (round(v, 2) for v in (t3, t2, tf, tw))
+            s2, s3 = self._lados(sec, b)
+            if sec.forma == "T":                           # giro horario desde el ala en +3
+                return "T", {"bf": t2, "h": t3, "tf": tf, "bw": tw, "giro": 90 if s2 > 0 else 270}
+            # Giro horario desde la esquina en (−2, −3); a 90° y 270° los lados bx y by se intercambian
+            giro = {(-1, -1): 0, (-1, 1): 90, (1, 1): 180, (1, -1): 270}[(s2, s3)]
+            if giro in (0, 180):
+                return "L", {"bx": t3, "by": t2, "tx": tf, "ty": tw, "giro": giro}
+            return "L", {"bx": t2, "by": t3, "tx": tw, "ty": tf, "giro": giro}
         return "R", {}
 
     def _h_viga_en(self, b: BarraModelo, d2: float, d3: float) -> float:
@@ -424,14 +464,15 @@ class ConversorEdificio:
                      ejes_23: Optional[Tuple[Sequence[float], Sequence[float]]] = None) -> Tuple[float, float, float]:
         """
         Centro real de la sección respecto al eje analítico (global, m), solo para planos: desplazamientos de los
-        extremos (promedio de I y J) más el punto de inserción. Los puntos 1-9 (CSI) se ven mirando en -1, con el eje
-        local 2 hacia arriba y el 3 hacia la izquierda: abajo/arriba según 2 (t3), izquierda/derecha según 3 (t2).
-        10 (centroide) y 11 (centro de corte) no corren la sección. Todo viene de GetAllFrames: no hay consultas extra.
+        extremos (promedio de I y J) más el punto de inserción. Puntos 1-9: abajo/arriba según 2 (t3) e izquierda/derecha
+        según 3 (t2), con la izquierda en -3 (medido en ETABS 20 con columnas y vigas, 2026-12-26); «Mirror about local 2»
+        los invierte. 10 (centroide) y 11 (centro de corte) no corren la sección.
         """
         fila = col = 0
         if 1 <= b.cardinal <= 9:
             fila = (1, 0, -1)[(b.cardinal - 1) // 3]      # abajo: el centro queda t3/2 por encima del punto
-            col = (-1, 0, 1)[(b.cardinal - 1) % 3]        # izquierda (+3): el centro queda t2/2 hacia -3
+            col = (1, 0, -1)[(b.cardinal - 1) % 3]        # izquierda (-3): el centro queda t2/2 hacia +3
+            col = -col if b.espejo2 else col
         oi, oj = b.offset_i or [0.0, 0.0, 0.0], b.offset_j or [0.0, 0.0, 0.0]
         e2, e3 = ejes_23 if ejes_23 is not None else (b.e2, b.e3)
         d = [(oi[k] + oj[k]) / 2 + fila * t3 / 2 * e2[k] + col * t2 / 2 * e3[k] for k in range(3)]
@@ -465,7 +506,7 @@ class ConversorEdificio:
         medidas (forma T, L u otra, o no se pudo leer), queda en la lista del aviso de la importación y se toma
         0.50 × 0.25 solo para no detenerla."""
         sec = self.secciones.get(nombre)
-        if sec and sec.t3 > 0 and sec.t2 > 0:
+        if sec and sec.forma not in ("T", "L") and sec.t3 > 0 and sec.t2 > 0:
             return sec.t3, sec.t2
         if (nombre or "(sin nombre)") not in self.sin_geometria:
             self.sin_geometria.append(nombre or "(sin nombre)")
@@ -493,10 +534,18 @@ class ConversorEdificio:
             d2, d3 = self._dims_columna(b)
             forma, dims = self._forma_columna(b)
             sec = self.secciones.get(b.seccion)
+            if sec is None or sec.t3 <= 0:
+                afectadas = self.columnas_sin_medidas.setdefault(b.seccion, [])
+                if b.label not in afectadas:
+                    afectadas.append(b.label)
             fc, fy = self._materiales(sec, b.seccion)
             # Ejes 2 y 3 en planta según el ángulo, como la huella de la columna (`_apoyos` y el frontend)
             ang = math.radians(b.angulo)
-            dxf, dyf, _ = self._desp_fisico(b, d2, d3, ((math.cos(ang), math.sin(ang), 0.0), (-math.sin(ang), math.cos(ang), 0.0)))
+            ca, sa = math.cos(ang), math.sin(ang)
+            dxf, dyf, _ = self._desp_fisico(b, d2, d3, ((ca, sa, 0.0), (-sa, ca, 0.0)))
+            if b.cardinal >= 10:                           # el nudo está en el centroide, que en T y L no es el centro de la caja
+                c2, c3 = self._centroide(sec, b)
+                dxf, dyf = dxf - c2 * ca + c3 * sa, dyf - c2 * sa - c3 * ca
             cols.append(ColumnaDTO(id=b.id, label=b.label, x=round((b.pi[0] + b.pj[0]) / 2, 4),
                                    y=round((b.pi[1] + b.pj[1]) / 2, 4), bx=round(d2, 4), by=round(d3, 4),
                                    nivel=b.nivel, angulo=round(b.angulo, 2), seccion=b.seccion,

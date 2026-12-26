@@ -6,6 +6,8 @@
 // Unidades: m, tonf/m², tonf/m.
 
 import { apilar } from "../lib/lienzoPlano";
+import type { DatosLosas3D } from "../lib/losas3d";
+import { mismaPlanta } from "../lib/pisosEtabs";
 import { grupoTipico, hojaLosas } from "../lib/planoLosa";
 import type { HojaPlano } from "../lib/planoCimentacion";
 import type { Edificio, OffsetApoyo, Placa } from "../types/beamDTO";
@@ -77,7 +79,7 @@ export interface OpcionesImportarCad {
   unidades: PlanoCadAjustes["unidades"]; centrar: boolean; centro?: [number, number]; colores: PlanoCadAjustes["colores"]; soloEncendidas: boolean;
 }
 
-/** Pisos típicos de losas: los niveles del grupo y el piso patrón, el que se diseña y va al plano por todos ellos. */
+/** Pisos típicos de losas: los niveles del grupo y su piso maestro (`patron`), el que se diseña y va al plano por todos. */
 export interface GrupoTipicoLosa { niveles: string[]; patron: string }
 
 interface Estado {
@@ -154,10 +156,16 @@ export function configMotor(config: ConfiguracionLosas): ConfiguracionLosas {
 export const firmaNivel = (nivel: string, s: Pick<Estado, "niveles" | "secciones" | "config">): string =>
   JSON.stringify([modeloMotor(nivel, s.niveles[nivel] ?? NIVEL_VACIO, s.secciones), configMotor(s.config)]);
 
-/** Resultado del nivel si corresponde al modelo actual; si no, null. */
-/** Nivel que se diseña y se dibuja por `nivel`: en un grupo de pisos típicos, su patrón (todo el grupo se diseña con él). */
+/** Solo se agrupan pisos con la misma planta que su maestro: el diseño del maestro no vale para otra. */
+function tipicosValidos(t: GrupoTipicoLosa[]): GrupoTipicoLosa[] {
+  const ed = useBeamStore.getState().edificioOriginal;
+  return t.map((g) => ({ ...g, niveles: g.niveles.filter((n) => !ed || mismaPlanta(ed, g.patron, n)) })).filter((g) => g.niveles.length > 1 && g.niveles.includes(g.patron));
+}
+
+/** Nivel que se diseña y se dibuja por `nivel`: en un grupo de pisos típicos, su maestro (todo el grupo se diseña con él). */
 export const nivelPatronLosas = (nivel: string, s: Pick<Estado, "tipicos">): string => grupoTipico(s.tipicos, nivel)?.patron ?? nivel;
 
+/** Resultado del nivel si corresponde al modelo actual; si no, null. */
 export const resultadoVigente = (nivel: string, s: Pick<Estado, "niveles" | "secciones" | "config" | "resultados">): ResultadoLosas | null => {
   const q = s.resultados[nivel];
   return q && q.firma === firmaNivel(nivel, s) ? q.r : null;
@@ -275,7 +283,11 @@ export const useLosaStore = create<Estado>((set, get) => {
       return { secciones: lista, niveles };
     }),
     setConfig: (config) => set({ config }),
-    setTipicos: (tipicos) => set({ tipicos: tipicos.filter((g) => g.niveles.length > 1 && g.niveles.includes(g.patron)) }),
+    setTipicos: (t) => set((s) => {
+      // La franja abierta de un piso que ahora es típico pasa a ser la de su maestro
+      const tipicos = tipicosValidos(t), f = s.franjaActiva, nivel = f ? nivelPatronLosas(f.nivel, { tipicos }) : "";
+      return { tipicos, franjaActiva: !f || nivel === f.nivel ? f : resultadoVigente(nivel, s)?.franjas.some((q) => q.id === f.id) ? { nivel, id: f.id } : null };
+    }),
     fijarArmado: (nivel, franja, clave, texto) => {
       const [grupo, k] = clave.split(":") as ["sup" | "bast" | "supc" | "inf", string | undefined];
       editar(nivel, (m) => {
@@ -320,7 +332,7 @@ export const useLosaStore = create<Estado>((set, get) => {
       }
     },
     cargar: (d) => set({
-      ...VACIO, planosCad: {}, tipicos: d?.tipicos ?? [], config: { ...CONFIG_LOSAS_DEFECTO, ...(d?.config ?? {}) }, secciones: d?.secciones?.length ? d.secciones : SECCIONES_LOSA_DEFECTO,
+      ...VACIO, planosCad: {}, tipicos: tipicosValidos(d?.tipicos ?? []), config: { ...CONFIG_LOSAS_DEFECTO, ...(d?.config ?? {}) }, secciones: d?.secciones?.length ? d.secciones : SECCIONES_LOSA_DEFECTO,
       niveles: Object.fromEntries(Object.entries(d?.niveles ?? {}).map(([n, m]) => [n, { ...NIVEL_VACIO, ...sinPuntuales(m), panos: (m.panos ?? []).map((p) => sinPesoPropio(p, d?.secciones)) }])),
     }),
     reiniciar: () => set({ ...VACIO, planosCad: {} }),
@@ -358,6 +370,14 @@ export const franjaCritica = (r: ResultadoLosas | null): ResultadoFranja | null 
 type EstadoLosas = Pick<Estado, "niveles" | "secciones" | "config" | "resultados"> & { tipicos: GrupoTipicoLosa[] };
 interface ContextoPlanoLosa { ed: Edificio; offs: Record<string, OffsetApoyo>; esAlb?: (p: Placa) => boolean }
 
+/** Losas del edificio para la vista 3D y el IFC: cada piso típico lleva las de su maestro, con su acero. */
+export function datosLosas3D(st: EstadoLosas): DatosLosas3D {
+  const niveles = { ...st.niveles };
+  st.tipicos.forEach((g) => g.niveles.forEach((n) => { niveles[n] = nivelLosas(st, g.patron); }));
+  return { niveles, secciones: st.secciones, config: st.config,
+    resultados: Object.fromEntries(Object.keys(niveles).map((n) => [n, resultadoVigente(nivelPatronLosas(n, st), st)])) };
+}
+
 /** Plano de un nivel: el de su piso patrón si está en pisos típicos, con el título de todo el grupo. null: el patrón
  *  (o el nivel) no está diseñado. */
 export function hojaLosasPiso(nivel: string, st: EstadoLosas, c: ContextoPlanoLosa): HojaPlano | null {
@@ -369,7 +389,7 @@ export function hojaLosasPiso(nivel: string, st: EstadoLosas, c: ContextoPlanoLo
  *  losas. `faltan`: los patrones o niveles sin diseñar. */
 export function hojasLosasEdificio(st: EstadoLosas, c: ContextoPlanoLosa): HojaPlano & { faltan: string[] } {
   const orden = [...c.ed.niveles].sort((a, b) => a.z - b.z).map((n) => n.nombre);
-  const piezas = orden.filter((n) => { const g = grupoTipico(st.tipicos, n); return g ? g.patron === n : !!st.niveles[n]?.panos.length; });
+  const piezas = orden.filter((n) => { const g = grupoTipico(st.tipicos, n); return g ? g.patron === n : !!st.niveles[n]?.panos.length || c.ed.losas.some((l) => l.nivel === n && !l.z?.length); });
   const hojas = piezas.map((n) => ({ n, h: hojaLosasPiso(n, st, c) }));
   return {
     planos: apilar(hojas.flatMap(({ h }) => h?.planos ?? []), 1.5),

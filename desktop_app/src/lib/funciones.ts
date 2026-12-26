@@ -9,8 +9,8 @@ export const FUNCIONES = {
   cimentacion: true,
   losas: true,
   escaleras: true,
-  /** «Proyecto E.060 (2026)» en Parámetros de diseño (apagado: visible pero sin poder elegirse) */
-  proyectoE060: true,
+  /** «E.060 (2026)» en Parámetros de diseño (apagado: visible pero sin poder elegirse; falta terminarlo). En el código lleva la clave «2019» */
+  proyectoE060: false,
   modelosAuxiliares: true,
 } as const;
 

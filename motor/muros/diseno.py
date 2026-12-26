@@ -4,8 +4,8 @@
   también el D/C a carga axial constante y el diagrama P-M en el plano del momento resultante de cada combinación.
 - Corte (11.10 y 21.9.5.3): Vu = Vua·(Mn/Mua), con 1.5 ≤ Mn/Mua ≤ R (mínimo configurable);
   Vc = αc·√f'c·Acv, Vs = ρh·fy·Acv, Vn ≤ 2.6·√f'c·Acv, Ø = 0.85; Acv = t·d con d = 0.8·lm.
-- Elementos de borde (21.9.7.4): c ≥ lm / (600·k·δu/hm), δu/hm ≥ 0.005 (k = 1 E.060-2009; k = 1.5 ACI 318-19
-  18.10.6.2 y propuesta de actualización de la E.060); c con εc = 0.003 (curva M-φ con Pu). Longitud de confinamiento:
+- Elementos de borde (21.9.7.4): c ≥ lm / (600·1.5·δu/hm), δu/hm ≥ 0.005 (el 1.5, criterio del proyecto, se
+  puede desactivar); c con εc = 0.003 (curva M-φ con Pu). Longitud de confinamiento:
   máx(c − 0.1·lm, c/2); altura: máx(lm, Mu/4Vu). Criterio por esfuerzos 21.9.7.5: σ = Pu/Ag + Mu·y/I ≥ 0.2·f'c.
 - Cuantías (11.10.7 y 11.10.10): ρh ≥ 0.0025, ρv ≥ 0.0025 + 0.5(2.5 − hm/lm)(ρh − 0.0025) ≥ 0.0025; s ≤ 3t, 40 cm.
 - Refuerzo transversal del borde: Ash ≥ máx(0.3(Ag/Ach − 1), 0.09)·s·bc·f'c/fyt y s ≤ mín(8·db, b, 25) (criterio del
@@ -270,9 +270,9 @@ class OpcionesDisenoMuro:
     d_estribo: str = '3/8"'          # transversal del borde (informativo)
     rec_libre: float = 2.5
     factor_db: float = 8.0           # s ≤ factor·db (E.060: 10; ACI: 6)
-    # Factor sobre δu/hm en el límite de c de los bordes: 1.0 = E.060-2009 21.9.7.4; 1.5 = ACI 318-19 18.10.6.2(a)
-    # (criterio de la propuesta de actualización de la E.060). El mínimo 0.005 se aplica antes del factor.
-    factor_desplazamiento: float = 1.0
+    # Límite de c de los bordes con 1.5·δu/hm (criterio del proyecto); sin él, δu/hm (E.060 21.9.7.4). El mínimo 0.005 se
+    # aplica antes
+    amplificar_deriva_bordes: bool = True
     # Método de esfuerzos (21.9.7.5) con el σu que el usuario lee de un modelo con el muro discretizado: bordes si
     # σu ≥ 0.2·f'c (se descontinúan donde σ < 0.15·f'c). Sin marcar rige el de desplazamientos (21.9.7.4).
     esfuerzo_manual: bool = False
@@ -758,7 +758,7 @@ class DisenoMuro:
     def bordes(self) -> Dict[str, Any]:
         fc = self.mat.concreto.fc
         rel = max(self._eta(self._direccion(e)) for e in ("2", "3"))     # el mayor, para el resumen
-        k = self.op.factor_desplazamiento
+        k = 1.5 if self.op.amplificar_deriva_bordes else 1.0
         # Esfuerzo elástico en la fibra extrema con flexión asimétrica (E-08): σ = P/A + a·x + b·y en el vértice más
         # comprimido, a = (M3·I22 − M2·I23)/D y b = (M2·I33 − M3·I23)/D, D = I33·I22 − I23² (I23 ≠ 0 en L, T y C)
         I33, I22, I23 = self.sec.inercias_completas()
@@ -829,7 +829,7 @@ class DisenoMuro:
                     "lm": round(lm, 1), "direccion": dir_eje, "delta_hm": round(rel_e, 5),
                     "delta_u": round(self.delta_u(dir_eje)[0] or 0.005 * self.op.hm, 4), "fuente_delta": self.delta_u(dir_eje)[1],
                     "R": self._R(dir_eje),
-                    "c_lim": round(c_lim, 2), "c_lim_e060": round(lm / (600.0 * rel_e), 2),
+                    "c_lim": round(c_lim, 2),
                     "critico": peor, "requiere": req, "h_conf": round(h_conf, 1),
                     "l_conf": round(math.ceil(lconf / 5) * 5, 1) if req else 0.0,
                     "l_conf_exacto": round(lconf, 1),

@@ -6,16 +6,17 @@ import { diametrosALaVista, LeyendaDiametros } from "./LeyendaDiametros";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { aplicarRealista, crearVisor, DIRECCION_ETABS, encuadrar, fijarLuz, grupoArmado, leerOrtografica, liberar, OPACIDAD_TRANSPARENTE, paletaEfectiva, sueloGrillado, verInterior,
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { aplicarRealista, armadoPorPiso, crearVisor, DIRECCION_ETABS, encuadrar, fijarLuz, leerOrtografica, liberar, OPACIDAD_TRANSPARENTE, paletaEfectiva, sueloGrillado, verInterior,
   type Camara3D, type Paleta } from "../../lib/escena3d";
-import { refuerzoAlbanileria, refuerzoCimentacion, refuerzoEdificio, refuerzoPlaca } from "../../lib/armado3d";
+import { refuerzoAlbanileria, refuerzoCimentacion, refuerzoEdificio, refuerzoPlaca, type Refuerzo3D } from "../../lib/armado3d";
 import { albanileria3D, type Albanileria3D } from "../../lib/albanileria3d";
 import { texturaLadrillo, uvMundo } from "../../lib/texturas3d";
 import { idsConfinamiento, resultadoVigente as albanileriaVigente, useAlbanileriaStore } from "../../store/useAlbanileriaStore";
 import { disenarColumnas } from "../layout/MenuYToolbar";
-import { losasFisicas, refuerzoLosas, type DatosLosas3D } from "../../lib/losas3d";
-import { resultadoVigente as losasVigentes, useLosaStore } from "../../store/useLosaStore";
-import { useMuroStore } from "../../store/useMuroStore";
+import { losasFisicas, refuerzoLosas } from "../../lib/losas3d";
+import { datosLosas3D, useLosaStore } from "../../store/useLosaStore";
+import { placasVigentes, useMuroStore } from "../../store/useMuroStore";
 import { muroComoAlbanileria } from "../../lib/sistemaProyecto";
 import { columnaFisica, deNivel, extensionPlanta, fichaColumna, fmt2, lineasFuerzas, nudosViga, perfilColumna, placaEnModo, puntoViga, tramosEnPlanta, seccionTxt } from "../../lib/geometria";
 import { modeloFisico } from "../../lib/modeloFisico";
@@ -25,7 +26,7 @@ import { backend, type CargasBase } from "../../api/backend";
 import { apoyosBase, baseEdificio, columnasBase, cotasCim3D, piezasVigaCimentacion, placasBase, poligonoCaja, type ApoyoBase } from "../../lib/cimentacion";
 import { NOMBRE_TIPO_ZAPATA, resultadoVigente, useCimentacionStore, type ModeloCimentacion } from "../../store/useCimentacionStore";
 import { estadoEfectivo, useColumnStore } from "../../store/useColumnStore";
-import { catalogoFiltro, filtrarEdificio, SIN_OCULTOS, type Aislar, type OcultosVista } from "../../lib/filtroVista3D";
+import { aceroEnPiso, catalogoFiltro, filtrarEdificio, SIN_OCULTOS, type Aislar, type OcultosVista } from "../../lib/filtroVista3D";
 import { filtroDe, useBeamStore, vigaNoVerifica, type FiltroElementos } from "../../store/useBeamStore";
 import { useVistaPanel } from "../../store/vistaPanel";
 import type { Columna, Edificio, ModoDiseno, OffsetApoyo, Placa, VigaEdificio } from "../../types/beamDTO";
@@ -404,6 +405,8 @@ function construir(edOriginal: Edificio, nivel: string, todos: boolean, ext: boo
     const losas = ed.losas.filter((l) => l.nivel === n.nombre);
     const colorLosaTransparente = new THREE.Color(pal.losa).multiplyScalar(0.72).getHex();
     if (mostrarLosas) {
+      // Extruidas: una sola malla por piso (no se eligen con el ratón); con viguetas son cientos de piezas en cada uno
+      const solidas: THREE.BufferGeometry[] = [], aristas: THREE.BufferGeometry[] = [];
       losas.forEach((l) => {
         if (l.z?.length === l.poligono.length) {
           const pts3 = l.poligono.map((p, k) => new THREE.Vector3(p[0], p[1], l.z![k]));
@@ -419,20 +422,9 @@ function construir(edOriginal: Edificio, nivel: string, todos: boolean, ext: boo
         const forma = new THREE.Shape(l.poligono.map((p) => new THREE.Vector2(p[0], p[1])));
         if (ext) {
           const esp = Math.max(0.05, l.espesor - 0.003);
-          const geo = new THREE.ExtrudeGeometry(forma, { depth: esp, bevelEnabled: false });
-          const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({
-            color: pal.losa, transparent: transparente, opacity: op("losa"), depthWrite: !transparente,
-            polygonOffset: true, polygonOffsetFactor: 2.5, polygonOffsetUnits: 2.5,
-          }));
-          m.position.z = z1 - l.espesor;
+          solidas.push(new THREE.ExtrudeGeometry(forma, { depth: esp, bevelEnabled: false }).translate(0, 0, z1 - l.espesor));
           // Aristas desde el contorno ya conocido (sin EdgesGeometry, que recorre toda la malla y frena la carga)
-          const eLosa = new THREE.LineSegments(aristasPrisma(l.poligono, esp), new THREE.LineBasicMaterial({
-            color: pal.borde, transparent: true, opacity: 0.45,
-          }));
-          eLosa.userData.esBorde = true;
-          m.add(eLosa);
-          m.userData.mat3d = "losa";
-          g.add(m);
+          aristas.push(aristasPrisma(l.poligono, esp).translate(0, 0, z1 - l.espesor));
         } else {
           // Elemento área: superficie en el plano del piso (bajo los ejes de vigas) con su contorno
           // ETABS: sin transparencia la losa es opaca, con bordes blancos entre paneles
@@ -447,6 +439,18 @@ function construir(edOriginal: Edificio, nivel: string, todos: boolean, ext: boo
           [...pts, pts[0]].slice(1).forEach((b, k) => g.add(tubo(pts[k], b, RADIO.borde, pal.bordeLosa, transparente ? 0.4 : 0.85)));
         }
       });
+      if (solidas.length) {
+        const m = new THREE.Mesh(mergeGeometries(solidas), new THREE.MeshLambertMaterial({
+          color: pal.losa, transparent: transparente, opacity: op("losa"), depthWrite: !transparente,
+          polygonOffset: true, polygonOffsetFactor: 2.5, polygonOffsetUnits: 2.5,
+        }));
+        const eLosa = new THREE.LineSegments(mergeGeometries(aristas), new THREE.LineBasicMaterial({ color: pal.borde, transparent: true, opacity: 0.45 }));
+        [...solidas, ...aristas].forEach((q) => q.dispose());
+        eLosa.userData.esBorde = true;
+        m.add(eLosa);
+        m.userData.mat3d = "losa";
+        g.add(m);
+      }
     }
     if (n.nombre === nivel && mostrarPlano) {
       // Plano de corte del nivel activo (envolvente de sus losas o, si no tiene, del modelo)
@@ -773,14 +777,13 @@ export function Vista3D() {
   // Losas trabajadas en el modo «Losas»: en el modelo extruido van con su forma real (viguetas, peralte, vigas chatas)
   const losasNiveles = useLosaStore((s) => s.niveles), losasSecciones = useLosaStore((s) => s.secciones);
   const losasConfig = useLosaStore((s) => s.config), losasResultados = useLosaStore((s) => s.resultados);
-  const datosLosas = useMemo((): DatosLosas3D => ({
-    niveles: losasNiveles, secciones: losasSecciones, config: losasConfig,
-    resultados: Object.fromEntries(Object.keys(losasNiveles).map((n) => [n, losasVigentes(n, { niveles: losasNiveles, secciones: losasSecciones, config: losasConfig, resultados: losasResultados })])),
-  }), [losasNiveles, losasSecciones, losasConfig, losasResultados, sistemas]);   // el sistema entra en la firma del resultado
+  const losasTipicos = useLosaStore((s) => s.tipicos);
+  const datosLosas = useMemo(() => datosLosas3D({ niveles: losasNiveles, secciones: losasSecciones, config: losasConfig, resultados: losasResultados, tipicos: losasTipicos }),
+    [losasNiveles, losasSecciones, losasConfig, losasResultados, losasTipicos, sistemas]);   // el sistema entra en la firma del resultado
   const edVista = useMemo(() => {
     if (!ed) return ed;
-    const e = filtrarEdificio(ed, nivel, aislar, ocultos);
-    return ext ? { ...e, losas: losasFisicas(e, datosLosas) } : e;
+    // Las losas trabajadas, antes de filtrar: así se aíslan y se apagan como las del modelo
+    return filtrarEdificio(ext ? { ...ed, losas: losasFisicas(ed, datosLosas) } : ed, nivel, aislar, ocultos);
   }, [ed, nivel, aislar, ocultos, ext, datosLosas]);
   const catalogo = useMemo(() => (ed ? catalogoFiltro(ed) : { materiales: [], secciones: [] }), [ed]);
   const nivelesEtiqueta = useMemo(() => {
@@ -804,6 +807,12 @@ export function Vista3D() {
   const seccionesMuro = useMuroStore((m) => m.secciones);
   const materialesMuro = useMuroStore((m) => m.materiales);
   const ocupadoMuros = useMuroStore((m) => m.ocupado);
+  // Como texto, y las que fallan solo al terminar de diseñar: así «Diseñar todas» no rehace el acero con cada una
+  const vigentesMuro = useMuroStore((m) => placasVigentes(m).disenadas.join("\n"));
+  const malasMuro = useMuroStore((m) => (vis.armadoPlacas ? placasVigentes(m).malas.join("\n") : ""));
+  const malasAlTerminar = useRef(malasMuro);
+  if (!ocupadoMuros) malasAlTerminar.current = malasMuro;
+  const placasMalas = useMemo(() => new Set(malasAlTerminar.current.split("\n")), [malasAlTerminar.current]); // eslint-disable-line react-hooks/exhaustive-deps
   // Diámetros del armado a la vista, con su color (leyenda)
   const [diametros, setDiametros] = useState<[string, number][]>([]);
   const resumenColumnas = useColumnStore((s) => s.resumen);
@@ -990,7 +999,7 @@ export function Vista3D() {
     const refs = (malo: boolean) => refuerzoEdificio(ed, ver, separar(disenosVigas, fallan.vigas, malo), edicionesVigas, edicionesEstribos,
       separar(armadoColumnas, fallan.columnas, malo), offsets, apoyosCol);
     const g = new THREE.Group();
-    const placas = verPlacas ? Object.entries(seccionesMuro).flatMap(([id, sec]) => {
+    const placas = (malo: boolean) => verPlacas ? Object.entries(separar(seccionesMuro, placasMalas, malo)).flatMap(([id, sec]) => {
       const [nivel, label] = id.split("|");
       const nv = ed.niveles.find((n) => n.nombre === nivel);
       return nv && label && !id.startsWith("DIB|")
@@ -1000,20 +1009,28 @@ export function Vista3D() {
     // se ve), soleras y refuerzo horizontal
     const conArmadoColumna = new Set(Object.keys(armadoColumnas).filter((id) => verFallas || !fallan.columnas.has(id)));
     const albanileria = ver.columnas && albVigente ? refuerzoAlbanileria(albVigente, ed, offsets, conArmadoColumna, apoyos.columnas) : [];
-    const buenos = [...refs(false), ...placas, ...albanileria];
-    g.add(grupoArmado(buenos, undefined, realista));
+    g.add(armadoPorPiso([...refs(false), ...placas(false), ...albanileria], undefined, realista));
     const edC = useCimentacionStore.getState().edificioCim ?? ed;
     const cim = verCim ? refuerzoCimentacion(zapatasCim, vigasCim, resultadoCim!, configCim, cotasCim3D({ config: configCim, zapatas: zapatasCim }, ed), columnasBase(edC, edC === ed ? offsets : {}), placasBase(edC), baseEdificio(ed).nivel ?? "") : [];
-    if (cim.length) g.add(grupoArmado(cim, undefined, realista));
-    if (losas.length) g.add(grupoArmado(losas, undefined, realista));
-    // Diámetros a la vista, de menor a mayor, para la leyenda (la vista realista no colorea por diámetro)
-    setDiametros(realista ? [] : diametrosALaVista([...buenos, ...cim, ...losas]));
-    if (verFallas) g.add(grupoArmado(refs(true), tema === "oscuro" ? 0xfbbf24 : 0xf59e0b));
+    if (cim.length) g.add(armadoPorPiso(cim, undefined, realista));
+    if (losas.length) g.add(armadoPorPiso(losas, undefined, realista));
+    if (verFallas) g.add(armadoPorPiso([...refs(true), ...placas(true)], tema === "oscuro" ? 0xfbbf24 : 0xf59e0b));
     c.armado = g;
+    aislarAcero();
     c.scene.add(c.armado);
   }, [ed, armado3D, filtro3D.vigas, filtro3D.columnas, disenosVigas, edicionesVigas, edicionesEstribos, armadoColumnas, offsets, tema, fallan, verFallas,
-      vis.armadoCimentacion, cimVigente, resultadoCim, configCim, zapatasCim, vigasCim, vis.armadoPlacas, filtro3D.muros, seccionesMuro, materialesMuro,
+      vis.armadoCimentacion, cimVigente, resultadoCim, configCim, zapatasCim, vigasCim, vis.armadoPlacas, filtro3D.muros, seccionesMuro, materialesMuro, placasMalas,
       vis.armadoLosas, vis.losas, datosLosas, albVigente, albDiseno, realista]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Con un piso aislado, solo el acero de lo que se ve; en la leyenda, sus diámetros (la vista realista no los colorea). */
+  function aislarAcero() {
+    const partes = ctx.current?.armado?.children.flatMap((q) => q.children);
+    if (!ed || !partes) return;
+    const seVe = aceroEnPiso(ed, nivel, aislar);
+    partes.forEach((p) => { p.visible = seVe(p.userData as Pick<Refuerzo3D, "elemento" | "nivel">); });
+    setDiametros(realista ? [] : diametrosALaVista(partes.filter((p) => p.visible).flatMap((p) => p.userData.diametros as Pick<Refuerzo3D, "diametro" | "db">[])));
+  }
+  useEffect(aislarAcero, [nivel, aislar]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Fuerzas en la base de un caso (CM, CV, SX, SY): las del motor, tal como entran al FEM de la cimentación
   const [casoElegido, setCasoBase] = useState<CasoBase | "">("");
@@ -1109,11 +1126,12 @@ export function Vista3D() {
             return { total: cols.length, disenadas: cols.filter((c) => armadoColumnas[c.id]).length }; })(),
           fallan: fallan.columnas.size, ocupado: ocupadoColumnas, boton: "Diseñar todas", disenar: () => void disenarColumnas(),
         } : null} placas={vis.armadoPlacas ? (() => {
-          // Piers del modelo (nivel|etiqueta) de concreto; armadas: las que tienen sección en el diseño de muros
+          // Piers del modelo (nivel|etiqueta) de concreto; diseñadas: las que tienen resultado vigente
           const piers = new Set(ed.placas.filter((p) => p.material !== "albanileria" && p.nivel).map((p) => `${p.nivel}|${p.label}`));
+          const vigentes = new Set(vigentesMuro.split("\n"));
           return {
-            total: piers.size, disenadas: [...piers].filter((k) => seccionesMuro[k]).length, fallan: 0, ocupado: ocupadoMuros, boton: "Diseñar todas",
-            disenar: () => void useMuroStore.getState().disenarTodas().then((m) => useBeamStore.setState({ mensaje: m }))
+            total: piers.size, disenadas: [...piers].filter((k) => vigentes.has(k)).length, fallan: [...piers].filter((k) => placasMalas.has(k)).length, ocupado: ocupadoMuros, boton: "Diseñar todas",
+            disenar: () => void useMuroStore.getState().disenarTodas().then((m) => { if (m) useBeamStore.setState({ mensaje: m }); })
               .catch((e: unknown) => useBeamStore.setState({ mensaje: e instanceof Error ? e.message : String(e) })),
           };
         })() : null} verFallas={verFallas} />

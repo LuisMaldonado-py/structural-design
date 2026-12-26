@@ -1615,14 +1615,15 @@ class DetalladorContinuo:
         cortante = DisenoCortante(t.materiales, t.seccion, t.L_n, sistema_estructural=sistema_v,
                                   factor_servicio_vg=cfg.factor_servicio_vg, formula_vc=cfg.formula_vc,
                                   norma_e060=cfg.norma_e060, criterios_aci=cfg.criterios_aci,
-                                  vc_cero_confinamiento=cfg.vc_cero_confinamiento,
                                   L_capacidad=self._luz_capacidad(t))
         res_v = cortante.calcular_cortante_capacidad(
             caras["izq"]["phiMn_sup"], caras["der"]["phiMn_inf"], caras["izq"]["phiMn_inf"], caras["der"]["phiMn_sup"],
             t.V_servicio_izq, t.V_servicio_der, Vu_izq, Vu_der,
             Mu_critico=Mu_crit if cfg.formula_vc == "detallada" else None,
             As_traccion=caras[lado_gob]["As_sup"] if cfg.formula_vc == "detallada" else None,
-            # Mpr = 1.25·Mn (E.060 21.5.4.1), también con «Criterios ACI»: el Mpr con 1.25·fy del ACI no se usa
+            # Mpr = 1.25·Mn (E.060 21.5.4.1); con la opción del proyecto, fs = 1.25·fy y ϕ = 1
+            momentos_probables=tuple(cortante.momento_probable(caras[l][f"As_{q}"], caras[l][f"d_{q}"])  # type: ignore[arg-type]
+                                     for l, q in (("izq", "sup"), ("der", "inf"), ("izq", "inf"), ("der", "sup"))) if cfg.mpr_por_fy else None,
             V25_izq=self._v_sismo_25(t, "izq", 0.0), V25_der=self._v_sismo_25(t, "der", 0.0))
         # El «resto» se separa con el cortante del centro; lo que pida más entre él y el confinamiento va en una transición
         Vu_centro = self._vu_diseno_en(t, res_v, 0.5 * t.L_n)
@@ -1635,7 +1636,7 @@ class DetalladorContinuo:
             # Para dibujar Ve exacto: (Mi + Md)/Ln de cada sentido del sismo y la gravedad amplificada en cada cara
             "V1_cap": res_v["V1_cap"], "V2_cap": res_v["V2_cap"],
             "Vg_izq": self._v_gravedad(t, "izq", 0.0), "Vg_der": self._v_gravedad(t, "der", 0.0),
-            "Vc_conf": res_v["Vc_conf"], "phi_Vc": res_v["phi_Vc"], "Vs_req": res_v["Vs_req"], "Vs_max": res_v["Vs_max"],
+            "phi_Vc": res_v["phi_Vc"], "Vs_req": res_v["Vs_req"], "Vs_max": res_v["Vs_max"],
             "formula_vc": cfg.formula_vc, "d_corte": d_corte, "viga_chata": False, "L_cortante": self._luz_capacidad(t),
         }
         if sistema_v == "no_sismica":
@@ -2098,8 +2099,7 @@ class DetalladorContinuo:
         s_cm = max(1.0, (xs[k] - xs[k - 1]) * 100.0)
         Av = int(est.get("n_ramas", self.cfg.n_ramas_estribo)) * TABLA_ACEROS[est["nom_est"]]["area"]
         Vs = min(est.get("Vs_max", math.inf), Av * t.materiales.fy * est.get("d_corte", t.seccion.d_sup) / s_cm / 1000.0)
-        en_conf = est.get("Lo", 0.0) > 0.0 and (xl <= est["Lo"] or xl >= t.L_n - est["Lo"])
-        return PHI_CORTE * ((est.get("Vc_conf", est["Vc"]) if en_conf else est["Vc"]) + Vs)
+        return PHI_CORTE * (est["Vc"] + Vs)
 
     def _corte_admisible(self, b: BarraDetallada, x: float) -> bool:
         """El extremo de la barra en x (global) cumple E.060 12.10.5: fuera de la zona de tracción de su cara, o

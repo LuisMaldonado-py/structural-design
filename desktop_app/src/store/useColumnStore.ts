@@ -181,14 +181,29 @@ export async function abrirMemoriaColumna(): Promise<void> {
 }
 
 export const useColumnStore = create<EstadoColumnas>((set, get) => {
+  /** Modelo abierto: lo que termine de calcularse para el anterior no se guarda en este. */
+  let modelo = 0;
+  const OTRO_MODELO = "Se abrió otro modelo: el diseño anterior se interrumpió.";
+  /** Respuesta del motor, o nada si mientras tanto se abrió otro modelo (tampoco su error). */
+  const delModelo = async <T,>(pedido: Promise<T>): Promise<T | undefined> => {
+    const m = modelo;
+    try {
+      const r = await pedido;
+      return m === modelo ? r : undefined;
+    } catch (e) {
+      if (m === modelo) throw e;
+      return undefined;
+    }
+  };
   /** Rediseña la columna activa con la edición de su grupo (las demás del grupo se marcan pendientes). */
   const redisenarActiva = async (completo = true): Promise<void> => {
     const { columnaActiva: id, disenos, config, ediciones } = get();
     if (!id) return;
-    const g = disenos[id]?.grupo_armado;
+    const g = disenos[id]?.grupo_armado, m = modelo;
     set({ ocupado: true });
     try {
-      const r = await backend.disenarColumna(id, config, g ? ediciones[g] : undefined, completo);
+      const r = await delModelo(backend.disenarColumna(id, config, g ? ediciones[g] : undefined, completo));
+      if (!r) return;
       // Las columnas del mismo grupo comparten armado: su diseño anterior ya no vale
       const otros = Object.values(get().disenos).filter((d) => d.grupo_armado === g && d.id !== id).map((d) => d.id);
       set((s) => {
@@ -199,8 +214,29 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
         return { disenos: dis, pendiente, resumen: { ...s.resumen, [id]: resumenDe(r) }, armado3d: { ...s.armado3d, [id]: armado3DDe(r) } };
       });
     } finally {
-      set({ ocupado: false });
+      if (m === modelo) set({ ocupado: false });
     }
+  };
+
+  /** El armado de una columna vale para todo su grupo (pisos típicos, sección uniforme): las que no lo tienen, o tienen otro,
+   *  también lo llevan en el 3D, como en vigas, cada una verificada con sus fuerzas. Sin esperarlo: el panel ya está abierto.
+   *  `editado`: se rehacen todas. */
+  const armarGrupo = async (r: ResultadoColumna, editado = false): Promise<void> => {
+    // La cantidad de estribos cambia con la altura de cada piso: se compara el acero, el diámetro y las separaciones
+    const armado = (q?: { texto_acero: string; estribos: string }) => q && `${q.texto_acero}|${q.estribos.replace(/\d+@/g, "@")}`, suyo = armado(resumenDe(r));
+    const falta = (id: string) => id !== r.id && (editado || !get().armado3d[id] || armado(get().resumen[id]) !== suyo);
+    if (!r.patron?.miembros.some((q) => falta(q.id))) return;
+    const { config, ediciones } = get();
+    // Las de confinamiento de albañilería las diseña E.070 (importación diferida, como en «Diseñar todas»)
+    const confinamiento = (await import("./useAlbanileriaStore")).idsConfinamiento();
+    if (!r.patron.miembros.some((q) => falta(q.id) && !confinamiento.has(q.id))) return;
+    const d = await delModelo(backend.disenarColumnas(config, ediciones, undefined, r.grupo_armado, [...confinamiento]));
+    if (!d || get().config !== config || get().ediciones !== ediciones) return;   // ya cambió: ese armado no vale
+    const faltan = d.resumen.filter((q) => falta(q.id));
+    set((s) => ({
+      resumen: { ...s.resumen, ...Object.fromEntries(faltan.map((q) => [q.id, q])) },
+      armado3d: { ...s.armado3d, ...Object.fromEntries(faltan.filter((q) => d.armado3d[q.id]).map((q) => [q.id, d.armado3d[q.id]])) },
+    }));
   };
 
   /** Cada cambio del armado solo redibuja la sección; los cálculos pesados esperan al botón «Calcular». */
@@ -208,7 +244,8 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
     const { columnaActiva: id, disenos, config, ediciones } = get();
     const r = id ? disenos[id] : undefined;
     if (!id || !r) return;
-    const p = await backend.seccionColumna(id, config, ediciones[r.grupo_armado]);
+    const p = await delModelo(backend.seccionColumna(id, config, ediciones[r.grupo_armado]));
+    if (!p) return;
     set((s) => ({ disenos: { ...s.disenos, [id]: { ...s.disenos[id], ...p } }, pendiente: { ...s.pendiente, [id]: true } }));
   };
 
@@ -251,7 +288,10 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
         set({ config: configColumnasVigente({ ...CONFIG_INICIAL, ...c }) });
       } catch { /* demo sin snapshot de columnas: valores iniciales */ }
     },
-    reiniciar: () => set({ columnaActiva: null, columnaHover: null, disenos: {}, resumen: {}, armado3d: {}, errores: {}, ediciones: {}, pendiente: {}, historial: {}, ignoradas: {}, alerta: null }),
+    reiniciar: () => {
+      modelo++;
+      set({ columnaActiva: null, columnaHover: null, disenos: {}, resumen: {}, armado3d: {}, errores: {}, ediciones: {}, pendiente: {}, historial: {}, ignoradas: {}, alerta: null, ocupado: false });
+    },
     setPestana: (pestana) => set({ pestana }),
     setHerramienta: (herramienta) => set({ herramienta }),
     toggleSeparacion: () => set((s) => ({ verSeparacion: !s.verSeparacion })),
@@ -278,6 +318,8 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
       set(conHistorial(g, { armado: r?.seccion.armado, adicionales: r?.adicionales, ...(ediciones[g] ?? {}), estribos: e }));
       try {
         await redisenarActiva(r?.completo !== false);
+        const nuevo = id ? get().disenos[id] : undefined;
+        if (nuevo) void armarGrupo(nuevo, true).catch(() => undefined);
       } catch (err) {
         set({ ediciones, historial });
         throw err;
@@ -288,32 +330,38 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
       set({ columnaActiva: id, alerta: null });
       const previo = get().disenos[id];
       if (previo) return previo;
+      const m = modelo;
       set({ ocupado: true });
       try {
         // el grupo se conoce tras el primer diseño; si ya hay una edición de ese grupo se rediseña con ella
         // Al abrirla no se genera la superficie, salvo que «Diseñar todas» ya la haya verificado con ella
         const completo = get().resumen[id]?.completo === true;
-        let r = await backend.disenarColumna(id, get().config, undefined, completo);
-        const ed = get().ediciones[r.grupo_armado];
-        if (ed && modoBackend() === "electron") r = await backend.disenarColumna(id, get().config, ed, completo);
-        set((s) => ({ disenos: { ...s.disenos, [id]: r }, resumen: { ...s.resumen, [id]: resumenDe(r) }, armado3d: { ...s.armado3d, [id]: armado3DDe(r) } }));
-        return r;
+        let r = await delModelo(backend.disenarColumna(id, get().config, undefined, completo));
+        const ed = r && get().ediciones[r.grupo_armado];
+        if (ed && modoBackend() === "electron") r = await delModelo(backend.disenarColumna(id, get().config, ed, completo));
+        if (!r) return undefined;
+        const nuevo = r;
+        set((s) => ({ disenos: { ...s.disenos, [id]: nuevo }, resumen: { ...s.resumen, [id]: resumenDe(nuevo) }, armado3d: { ...s.armado3d, [id]: armado3DDe(nuevo) } }));
+        void armarGrupo(nuevo).catch(() => undefined);
+        return nuevo;
       } catch (e) {
         set((s) => ({ errores: { ...s.errores, [id]: e instanceof Error ? e.message : String(e) } }));
         throw e;
       } finally {
-        set({ ocupado: false });
+        if (m === modelo) set({ ocupado: false });
       }
     },
 
     disenarTodas: async (nivel) => {
       if (get().ocupado) return "Ya se están diseñando columnas.";
+      const m = modelo;
       set({ ocupado: true });
       try {
         // Las de confinamiento de albañilería las diseña E.070: aquí no se diseñan y se quita su diseño anterior
         // (importación diferida: el store de albañilería lee este al cargar)
         const confinamiento = (await import("./useAlbanileriaStore")).idsConfinamiento();
-        const d = await backend.disenarColumnas(get().config, get().ediciones, nivel, undefined, [...confinamiento]);
+        const d = await delModelo(backend.disenarColumnas(get().config, get().ediciones, nivel, undefined, [...confinamiento]));
+        if (!d) return "";
         const resumen = Object.fromEntries(d.resumen.map((r) => [r.id, r]));
         // Los resultados en caché de las columnas recalculadas ya no valen: el panel activo se vuelve a pedir
         const activa = get().columnaActiva;
@@ -324,6 +372,7 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
           return { disenos, pendiente, resumen: res, armado3d: a3, errores: d.errores };
         });
         if (activa && resumen[activa]) await get().seleccionar(activa);
+        if (m !== modelo) return "";
         const faltan = d.resumen.filter((r) => r.estado_global === "falta_transversal").length;
         const fallan = d.resumen.filter((r) => !r.cumple && r.estado_global !== "falta_transversal").length;
         const nErr = Object.keys(d.errores).length;
@@ -332,7 +381,7 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
           (nErr ? ` · ${nErr} sin diseñar (${Object.values(d.errores)[0]})` : "") +
           (confinamiento.size ? " · sin las de confinamiento (E.070)" : "");
       } finally {
-        set({ ocupado: false });
+        if (m === modelo) set({ ocupado: false });
       }
     },
 
@@ -359,7 +408,9 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
     },
 
     calcular: async () => {
+      const m = modelo;
       await redisenarActiva();
+      if (m !== modelo) return "";
       const { columnaActiva: id, disenos, config, ediciones } = get();
       const g = id ? disenos[id]?.grupo_armado : undefined;
       const r = id ? disenos[id] : undefined;
@@ -368,7 +419,8 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
       // Armado compartido: cada columna del grupo se verifica con sus fuerzas y su orientación
       set({ ocupado: true });
       try {
-        const d = await backend.disenarColumnas(config, ediciones, undefined, g);
+        const d = await delModelo(backend.disenarColumnas(config, ediciones, undefined, g));
+        if (!d) return "";
         const resumen = Object.fromEntries(d.resumen.map((q) => [q.id, q]));
         set((s) => ({ resumen: { ...s.resumen, ...resumen }, armado3d: { ...s.armado3d, ...d.armado3d } }));
         if (!d.resumen.length) return "";
@@ -377,7 +429,7 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
         return `Grupo de ${d.resumen.length} columnas con el mismo armado: D/C de flexocompresión máximo ${peor.dc_flexion.toFixed(2)} en ${peor.label} (${peor.nivel})` +
           (noResisten ? ` · ${noResisten} no resisten` : "");
       } finally {
-        set({ ocupado: false });
+        if (m === modelo) set({ ocupado: false });
       }
     },
 
@@ -387,12 +439,13 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
       // Todo el grupo comparte el armado editado: sus demás columnas también quedaron con el armado anterior
       const grupos = [...new Set(ids.map((k) => disenos[k]?.grupo_armado ?? resumen[k]?.grupo_armado).filter((g): g is string => !!g))];
       if (!grupos.length) return 0;
-      const activa = get().columnaActiva;
+      const activa = get().columnaActiva, m = modelo;
       let n = 0;
       set({ ocupado: true });
       try {
         for (const g of grupos) {
-          const d = await backend.disenarColumnas(get().config, get().ediciones, undefined, g);
+          const d = await delModelo(backend.disenarColumnas(get().config, get().ediciones, undefined, g));
+          if (!d) throw new Error(OTRO_MODELO);
           n += d.resumen.length;
           set((s) => {
             const dis = { ...s.disenos }, pend = { ...s.pendiente };
@@ -405,7 +458,7 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
           });
         }
       } finally {
-        set({ ocupado: false });
+        if (m === modelo) set({ ocupado: false });
       }
       // El panel activo se vuelve a pedir con el resultado nuevo
       if (activa && !get().disenos[activa]) await get().seleccionar(activa);
@@ -417,16 +470,19 @@ export const useColumnStore = create<EstadoColumnas>((set, get) => {
       const r = id ? disenos[id] : undefined;
       if (!id || !r) return "";
       const g = r.grupo_armado ?? id;
-      const armado = ediciones[g]?.armado ?? r.seccion.armado;
+      const armado = ediciones[g]?.armado ?? r.seccion.armado, m = modelo;
       set({ ocupado: true });
-      let p: Awaited<ReturnType<typeof backend.proponerTransversalColumna>>;
+      let p: Awaited<ReturnType<typeof backend.proponerTransversalColumna>> | undefined;
       try {
-        p = await backend.proponerTransversalColumna(id, config, armado, ediciones[g]?.estribos);
+        p = await delModelo(backend.proponerTransversalColumna(id, config, armado, ediciones[g]?.estribos));
       } finally {
-        set({ ocupado: false });
+        if (m === modelo) set({ ocupado: false });
       }
+      if (!p) return "";
       await get().editar({ armado: p.armado ?? armado, adicionales: p.adicionales });
+      if (m !== modelo) return "";
       await get().calcular();
+      if (m !== modelo) return "";
       const nE = p.adicionales.filter((a) => a.tipo === "Estribo").length, nG = p.adicionales.length - nE;
       const piezas = [nE ? `${nE} estribo${nE > 1 ? "s" : ""} complementario${nE > 1 ? "s" : ""}` : "", nG ? `${nG} grapa${nG > 1 ? "s" : ""}` : ""].filter(Boolean).join(" + ") || "sin piezas adicionales";
       return `${r.label}: ${piezas}${p.armado ? ` · estribo ${p.armado.estribo}` : ""}` +

@@ -8,7 +8,8 @@ import { Maximize2, Minimize2, SquareArrowDownLeft, X } from "lucide-react";
 import { lazy, Suspense, useEffect, useReducer, useRef, useState, type FunctionComponent } from "react";
 import { nombrePortico, useBeamStore, vigaDe, type Vista } from "../../store/useBeamStore";
 import { baseEdificio } from "../../lib/cimentacion";
-import { pisoMaestro, rangoPisos } from "../../lib/pisosEtabs";
+import { pisoMaestro, rangoPisos, textoPisos } from "../../lib/pisosEtabs";
+import { grupoTipico } from "../../lib/planoLosa";
 import { escritorio, VistaContext } from "../../store/vistaPanel";
 import { LimiteError } from "../ui/LimiteError";
 import { esPestanaDiseno, PESTANAS_DISENO, type PestanaDiseno } from "../ui/PanelFiltro";
@@ -52,6 +53,7 @@ function useTitulo(id: string): string {
   const idCol = useColumnStore((c) => c.columnaActiva);
   const zapataActiva = useCimentacionStore((c) => c.zapataActiva);
   const franjaActiva = useLosaStore((c) => c.franjaActiva);
+  const tipicosLosa = useLosaStore((c) => c.tipicos);
   const muroAlb = useAlbanileriaStore((c) => c.muroActivo);
   const muroSec = useMuroStore((c) => c.muroActivo);
   const tramo = useEscaleraStore((c) => (c.escaleras.find((q) => q.id === c.activa) ?? c.escaleras[0])?.nombre);
@@ -86,6 +88,10 @@ function useTitulo(id: string): string {
     nombre = pisoMaestro(s.edificio, s.gruposPisos, nombre);
     const rango = rangoPisos(s.edificio, s.gruposPisos, nombre);
     if (rango) return `Planta - ${rango}`;
+  }
+  if (s.modoDiseno === "losas" && nombre) {
+    const pisos = grupoTipico(tipicosLosa, nombre)?.niveles;
+    if (pisos && s.edificio) return `Planta - ${textoPisos(s.edificio, pisos)}`;
   }
   const nivel = s.edificio?.niveles.find((n) => n.nombre === nombre);
   return `Planta - ${nombre} - Z = ${nivel ? nivel.z.toFixed(2) : "-"} (m)`;

@@ -1457,6 +1457,10 @@ function tituloPlegable(g: G, y: number, texto: string, abierta: boolean, estado
     .append("title").text(abierta ? "Clic para ocultar" : "Clic para mostrar");
 }
 
+/** Separación de estribos (cm) en el punto `i` de una curva (abscisa `x` del dibujo): en lo editado, la que se colocó. */
+const separacionCurva = (c: { s_estribos?: number[] }, i: number, er: Recalculo["estribos"][number], x: number, tr: { x_inicio: number; x_fin: number }): number =>
+  c.s_estribos?.[i] ?? separacionEstribo(er, Math.min(x - tr.x_inicio, tr.x_fin - x)) * 100;
+
 /**
  * Torsión (E.060 11.6): envolvente |Tu| con ϕTth (umbral, bajo el cual se desprecia), ϕTcr (fisuración) y ϕTn de los
  * estribos cerrados colocados. Si en ningún tramo Tu supera el umbral, solo se muestra el título salvo que se abra.
@@ -1468,10 +1472,9 @@ function dibujarTorsion(g: G, pVis: PayloadDiseno, rec: Recalculo, e: Escalas, y
     const s = secs[c.tramo_idx], er = rec.estribos[c.tramo_idx], tr = pVis.tramos_render[c.tramo_idx];
     const pr = propiedadesTorsion(s.fc, s.fy, s.b, s.h, s.rec_libre, er ? diamBarra(er.diametro) || s.db_estribo : s.db_estribo);
     const tu = c.Tu_max.map((v, i) => Math.max(Math.abs(v), Math.abs(c.Tu_min![i] ?? 0)));
-    const tn = c.x_global.map((x) => {
+    const tn = c.x_global.map((x, i) => {
       if (!er || !tr) return 0;
-      const dCara = er.solo_izquierda ? x - tr.x_inicio : Math.min(x - tr.x_inicio, tr.x_fin - x);
-      return pr.phiTn(areaBarra(er.diametro), Math.max(2, separacionEstribo(er, dCara) * 100));
+      return pr.phiTn(areaBarra(er.diametro), Math.max(2, separacionCurva(c, i, er, x, tr)));
     });
     return [{ xs: c.x_global, tu, tn, umbral: pr.umbral, tcr: pr.phiTcr }];
   });
@@ -2319,7 +2322,7 @@ function TooltipCortante({ tip, p, rec, anchoPanel, altoPanel }: {
       : "rige sismo × 2.5";
 
   const phi = Math.abs(interp(c.phiVn));
-  const sCm = er && tr ? separacionEstribo(er, er.solo_izquierda ? tip.x - tr.x_inicio : Math.min(tip.x - tr.x_inicio, tr.x_fin - tip.x)) * 100 : 0;
+  const sCm = er && tr ? separacionCurva(c, xs.reduce((m, x, i) => (Math.abs(x - tip.x) < Math.abs(xs[m] - tip.x) ? i : m), 0), er, tip.x, tr) : 0;
   const falla = vDis > phi + 1e-3;
 
   return (

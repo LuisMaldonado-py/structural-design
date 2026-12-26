@@ -4,15 +4,17 @@
 import { torsionCompatibilidad } from "./torsion";
 import type { ReactNode } from "react";
 import { asMin, asMinExigido, asRequerido, limitesConfinamiento, permite43, rhoMax } from "../lib/norma";
-import { sistemaTramo } from "../lib/sistemaViga";
+import { esTramoChato, sistemaTramo } from "../lib/sistemaViga";
 import type { Cara, EdicionEstribo, PayloadDiseno, SistemaEstructural, TramoRender } from "../types/beamDTO";
 import { areaBarra, diamBarra } from "./aceros";
 import { textoBastones } from "./bastones";
-import { analizarSeccionDoble, finConfinamiento, peralteEfectivo, separacionEstribo, phiMnExacto, seccionesDePayload, verificarGanchos, type AnalisisSeccionDoble, type Recalculo, type SeccionTramo } from "./capacidad";
+import { analizarSeccionDoble, finConfinamiento, peralteEfectivo, separacionEn, phiMnExacto, seccionesDePayload, verificarGanchos, type AnalisisSeccionDoble, type Recalculo, type SeccionTramo } from "./capacidad";
 import { disenoTorsion } from "./torsion";
 
 export const f2 = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : "-");
 export const f1 = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(1) : "-");
+/** Separación (cm) por debajo de la cual el motor no junta los estribos (DisenoCortante.espaciamientos_normativos). */
+const S_MIN_CM = 5;
 export const fDim = (v: number) => (Number.isInteger(v) ? String(v) : f1(v));
 
 export const NOMBRES_SISTEMA: Record<string, string> = {
@@ -307,7 +309,7 @@ function filasVerifFlexion(
   const aci = cfg.criterios_aci !== false;
   const asMinSup = asMin(fc, fy, b, sec.h, dSup1, aci);
   const asMinInf = asMin(fc, fy, b, sec.h, dInf1, aci);
-  const minTxt = aci ? "máx(0.7√f'c, 14.06)·b·d/fy" : "máx(0.7√f'c/fy·b·d, As de 1.2Mcr de b·h)";
+  const minTxt = aci ? "máx(0.7√f'c, 14)·b·d/fy" : "máx(0.7√f'c/fy·b·d, As de 1.2Mcr de b·h)";
 
   const limAsMax = (c: ColFlexion) => c.doble.As_max;
   const gob = cols.reduce((best, c) => (c.As / Math.max(1e-3, limAsMax(c)) > best.As / Math.max(1e-3, limAsMax(best)) ? c : best), cols[0]);
@@ -457,11 +459,15 @@ export function calcularBloquesTramo(
     const dCorte = est.d_corte as number;
 
     // Momentos en las caras para el cortante por capacidad, de los ϕMn de la tabla de flexión (solo acero en tracción):
-    // Mn = ϕMn/0.9; en pórticos Mpr = 1.25·Mn (E.060 21.5.4.1), también con «Criterios ACI». Cruzados: con el sismo de
+    // Mn = ϕMn/0.9; en pórticos Mpr = 1.25·Mn (E.060 21.5.4.1) o, con la opción del proyecto, con fs = 1.25·fy y ϕ = 1. Cruzados: con el sismo de
     // izquierda a derecha, M+ en la cara izquierda y M− en la derecha; al revés, M− izquierda y M+ derecha
     const aci = cfg.criterios_aci !== false;
     const fMpr = sis === "porticos" ? 1.25 : 1;
-    const mn = (c: ColFlexion) => (fMpr * Math.abs(c.phiDiseno)) / 0.9;
+    const mpr = (c: ColFlexion) => {
+      const T = 1.25 * sec.fy * c.As;
+      return (T * (c.d - T / (1.7 * sec.fc * b))) / 1e5;
+    };
+    const mn = (c: ColFlexion) => (sis === "porticos" && cfg.mpr_por_fy ? mpr(c) : (fMpr * Math.abs(c.phiDiseno)) / 0.9);
     const sismoID = { i: mn(flex.cols[2]), d: mn(flex.cols[1]) }; // izq. → der.: M+ izq., M− der.
     const sismoDI = { i: mn(flex.cols[0]), d: mn(flex.cols[4]) }; // der. → izq.: M− izq., M+ der.
     // Luz del reparto: la del elemento en el modelo (o la libre, según Parámetros de diseño), la misma del motor
@@ -514,12 +520,9 @@ export function calcularBloquesTramo(
     const vuDisMax = Math.max(vuDisDer, vuDisIzq);
 
     const phiVc = est.phi_Vc as number;
-    // ACI 318 18.6.5.2 (opción aparte): Vc = 0 en la zona de confinamiento de pórticos si el cortante sísmico es ≥ 50 % de Vu
-    const vcCero = cfg.vc_cero_confinamiento === true && sis === "porticos" && !est.viga_chata && vuDisMax > 0 && Math.max(vCapID, vCapDI) >= 0.5 * vuDisMax;
-    const phiVcConf = vcCero ? 0 : phiVc;
     const vsMax = est.Vs_max as number;
-    const vsReqDer = Math.max(0, (vuDisDer - phiVcConf) / 0.85);
-    const vsReqIzq = Math.max(0, (vuDisIzq - phiVcConf) / 0.85);
+    const vsReqDer = Math.max(0, (vuDisDer - phiVc) / 0.85);
+    const vsReqIzq = Math.max(0, (vuDisIzq - phiVc) / 0.85);
 
     const Av = nRamas * areaBarra(nomEst);
 
@@ -536,50 +539,124 @@ export function calcularBloquesTramo(
       diamBarra(det.corridas.inf.diametro) || dbLongMin,
     );
 
-    const s1Cm = (ee ? ee.s1 : (er?.s1 ?? 0.05)) * 100;
+    const xIni = tr?.x_inicio ?? 0, xFin = tr?.x_fin ?? Ln;
+    type Lado = "izq" | "der";
+    const LADOS: Lado[] = ["izq", "der"];
+    /** Separación (m) a dx de una cara: la de su zona y, en lo editado, la que de verdad queda entre los estribos. */
+    const sEn = (lado: Lado, dx: number): number => (er ? separacionEn(er, lado === "izq" ? xIni + dx : xFin - dx, xIni, xFin) : est.Snc);
+    // Editados: el primer estribo de cada apoyo, tal como quedó colocado (en la punta de un voladizo no se exige)
+    const apoyado = (lado: Lado) => p.apoyos_render[lado === "izq" ? k : k + 1]?.tipo !== "libre";
+    const primero = (lado: Lado) => (!er?.x_estribos.length ? Ln : lado === "izq" ? er.x_estribos[0] - xIni : xFin - er.x_estribos[er.x_estribos.length - 1]);
+    const s1Cm = ee ? Math.max(ee.s1 * 100, ...LADOS.filter(apoyado).map((l) => Math.round(primero(l) * 1000) / 10)) : (er?.s1 ?? 0.05) * 100;
     const tieneConf = ee ? ee.n_confinados > 0 : (est.n_conf ?? er?.n_confinados ?? 0) > 0;
-    const sCm = (ee ? (tieneConf ? ee.So : ee.Snc) : (est.So > 0 ? est.So : est.Snc)) * 100;
+    // Sin estribos cerrados (gravedad), la del resto es la que está colocada
+    const sCm = (ee ? (tieneConf ? ee.So : ee.Snc) : est.So > 0 && (tieneConf || sis !== "no_sismica") ? est.So : est.Snc) * 100;
     const sncCm = (ee ? ee.Snc : est.Snc) * 100;
-    const loReal = ee ? er.Lo : (est.Lo > 0 ? est.Lo : (2 * h) / 100);
+    // Distribuidos solo desde la izquierda, el apoyo derecho no tiene estribos cerrados (salvo que lleguen hasta él)
+    const loReal = ee ? (ee.solo_izquierda && apoyado("der") && er.Lo < Ln - 0.05 ? 0 : er.Lo) : (est.Lo > 0 ? est.Lo : (2 * h) / 100);
 
     // Según la versión de la E.060; en la de 2009, 21.4.4.4 (a) no exige menos de 15 cm por d/4
     const lim = limitesConfinamiento(sis, cfg.norma_e060);
     const d4 = lim.d4Min15 ? Math.max(dCorte / 4, 15) : dCorte / 4;
     const multDbLong = lim.multDb;
     const topeConfCm = lim.topeCm;
-    const sMaxConfCm = est.So_limite != null && !ee
+    const sMaxConfCm = est.So_limite != null && (!ee || sis === "no_sismica")
       ? (est.So_limite as number) * 100
       : Math.min(d4, multDbLong * dbLongMin, lim.usa24de ? 24 * dbEst : Infinity, topeConfCm);
 
-    const vsCol = sCm > 1e-6 ? Math.min(vsMax, (Av * sec.fy * dCorte) / (sCm * 1000)) : 0;
-    const phiVnCol = est.viga_chata && cfg.viga_chata_sin_vc_estribos ? phiVc : phiVcConf + 0.85 * vsCol;
-    const phiVnMax = phiVcConf + 0.85 * vsMax;
+    // Solo gravedad sin estribos cerrados: junto a la cara están los de la transición o el resto, y se revisa desde el primer
+    // estribo (5 cm), como el motor (_zona_transicion)
+    const sinConf = sis === "no_sismica" && !tieneConf && !est.viga_chata;
+    const vsDe = (s: number) => (s > 1e-6 ? Math.min(vsMax, (Av * sec.fy * dCorte) / (s * 1000)) : 0);
+    /** Separación (cm) y ϕVn junto a una cara. */
+    const sCaraCm = (lado: Lado) => (sinConf ? sEn(lado, 0.05) * 100 : ee ? Math.max(sCm, sEn(lado, 0.05) * 100) : sCm);
+    const phiVnCara = (lado: Lado) => (est.viga_chata && cfg.viga_chata_sin_vc_estribos ? phiVc : phiVc + 0.85 * vsDe(sCaraCm(lado)));
+    const phiVnMax = phiVc + 0.85 * vsMax;
 
     // Separación por corte paso a paso (E.060 11.5), con el Av del estribo elegido: s por cálculo, s por Av mín
     // (11.5.6.3, si Vu > ϕVc/2) y el límite según Vs (11.5.5). s requerido = el menor
     const raizVs = (Math.sqrt(sec.fc) * b * dCorte) / 1000;
     const sAvMin = (Av * sec.fy) / (Math.max(0.2 * Math.sqrt(sec.fc), 3.5) * b);
+    /** Vu ≤ ϕVc/2, criterio ACI 318. */
+    const esChico = (Vu: number, phiVcU: number) => aci && Vu <= phiVcU / 2;
+    const limS = (Vs: number, chico: boolean) =>
+      (chico ? Math.min(16 * dbLongMin, 48 * dbEst, b) : Vs <= 1.1 * raizVs ? Math.min(dCorte / 2, 60) : Math.min(dCorte / 4, 30));
+    // La chata solo por gravedad no necesita estribos donde el concreto alcanza (11.5.6.1; motor: estribos_gravedad)
+    const sinExigir = sis === "no_sismica" && esTramoChato(h, cfg.h_max_viga_chata);
     const detalleS = (Vu: number, phiVcU: number) => {
+      const libre = sinExigir && Vu <= phiVcU + 1e-3;
       const Vs = Math.max(0, (Vu - phiVcU) / 0.85);
       const sCalc = Vs > 1e-6 ? (Av * sec.fy * dCorte) / (Vs * 1000) : null;
-      const usaAvMin = Vu > phiVcU / 2;
-      const chico = aci && Vu <= phiVcU / 2;
-      const lim = chico ? Math.min(16 * dbLongMin, 48 * dbEst, b) : Vs <= 1.1 * raizVs ? Math.min(dCorte / 2, 60) : Math.min(dCorte / 4, 30);
-      const criterio = chico ? "Vu ≤ ϕVc/2 (ACI 318): s ≤ mín(16 db, 48 de, b)"
+      const usaAvMin = !libre && Vu > phiVcU / 2;
+      const chico = esChico(Vu, phiVcU), lim = limS(Vs, chico);
+      const criterio = libre ? "Vu ≤ ϕVc (viga chata)" : chico ? "Vu ≤ ϕVc/2 (ACI 318): s ≤ mín(16 db, 48 de, b)"
         : Vs <= 1e-6 ? (usaAvMin ? "ϕVc/2 < Vu ≤ ϕVc: estribos mínimos, s ≤ mín(d/2, 60)" : "Vu ≤ ϕVc/2: s ≤ mín(d/2, 60)")
           : Vs <= 1.1 * raizVs ? "Vs ≤ 1.1√f'c·b·d: s ≤ mín(d/2, 60)" : "1.1√f'c·b·d < Vs ≤ 2.1√f'c·b·d: s ≤ mín(d/4, 30)";
-      const sReq = Vs > 2.1 * raizVs ? null : Math.min(sCalc ?? Infinity, usaAvMin ? sAvMin : Infinity, lim);
-      return { Vs, sCalc, usaAvMin, lim, criterio, sReq };
+      const sReq = Vs > 2.1 * raizVs ? null : libre ? Infinity : Math.min(sCalc ?? Infinity, usaAvMin ? sAvMin : Infinity, lim);
+      return { Vs, sCalc, usaAvMin, lim, criterio, sReq, libre };
     };
-    const sTxt = (v: number | null) => (v === null ? "—" : f1(v));
-    const dS = detalleS(vuDisDer, phiVcConf), iS = detalleS(vuDisIzq, phiVcConf);
+    const sTxt = (v: number | null) => (v === null || !Number.isFinite(v) ? "—" : f1(v));
+
+    // Cortante de diseño a una distancia de cada cara: Ve lineal y envolvente del análisis, con el criterio de la cara (E.060 11.5)
+    const vuEn = (lado: Lado, dx: number): number => {
+      if (!curva) return vuDisMax;
+      const [viso, va, vb] = lado === "izq" ? [visoIzq, vCapDI, vCapID] : [visoDer, vCapID, vCapDI];
+      const x = lado === "izq" ? xIni + dx : xFin - dx;
+      const vg = viso * Math.max(0, 1 - (2 * dx) / Ln);
+      const ve = Math.max(vg + va, Math.abs(vg - vb));
+      const an = Math.max(Math.abs(interpEn(curva.x_global, curva.Vu_max, x)), Math.abs(interpEn(curva.x_global, curva.Vu_min, x)));
+      const v25 = cortanteSismo25(tr, lado === "izq" ? dx : Ln - dx) ?? vg + (2.5 * Math.abs(interpEn(curva.x_global, curva.Vu_max, x) - interpEn(curva.x_global, curva.Vu_min, x))) / 2;
+      return comoMuros ? Math.max(an, Math.min(ve, v25)) : sis === "porticos" ? Math.max(an, ve) : an;
+    };
+    const vuA = (dx: number): number => Math.max(...LADOS.map((l) => vuEn(l, dx)));
+    // Vu con que se diseñan los estribos de cada extremo
+    const vuCara: Record<Lado, number> = sinConf ? { izq: vuEn("izq", 0.05), der: vuEn("der", 0.05) } : { izq: vuDisIzq, der: vuDisDer };
+    const dS = detalleS(vuCara.der, phiVc), iS = detalleS(vuCara.izq, phiVc);
+
+    // Punto más exigido fuera del confinamiento, con la separación que realmente hay en cada punto (transición o resto)
+    let vuEnLo = 0, phiVnResto = phiVc + 0.85 * vsDe(sEn("izq", Ln / 2) * 100);
+    // En el confinamiento, So (con su piso de 5 cm) frente al Vu de la cara, como el motor (11.1.1)
+    const phiVnConf = phiVc + 0.85 * vsDe(sCm);
+    const desde = sinConf ? 0.05 : er ? finConfinamiento(er) : sis === "no_sismica" ? 0 : Math.min((2 * h) / 100, Ln / 2);
+    // Lo editado, además, contra el s máx. de cada punto (11.5.5) y donde la zona cerrada no tiene sus estribos a So
+    let sinCerrar = false, sFueraCm = sncCm, sCritica = 0, sPideCm = 0;      // sPideCm: la mayor s donde esa chata sí pide estribos
+    const peorS = { s: 0, lim: 0, chico: false, veces: 1 + 1e-6 };
+    const revisar = (lado: Lado, dx: number, phiVcX: number) => {
+      const vu = vuEn(lado, dx), s = sEn(lado, dx) * 100, phi = phiVcX + 0.85 * vsDe(s);
+      if (vu - phi > vuEnLo - phiVnResto) { vuEnLo = vu; phiVnResto = phi; sCritica = s; }
+      if (vu > phiVc + 1e-3) sPideCm = Math.max(sPideCm, s);
+    };
+    const revisarS = (lado: Lado, dx: number) => {
+      const vu = vuEn(lado, dx), s = sEn(lado, dx) * 100;
+      sFueraCm = Math.max(sFueraCm, s);
+      if (vu > phiVc + 1e-3) sPideCm = Math.max(sPideCm, s);
+      if (s <= S_MIN_CM + 1e-6 || (sinExigir && vu <= phiVc)) return;
+      const chico = esChico(vuA(dx), phiVc), lim = limS(Math.max(0, (vu - phiVc) / 0.85), chico);
+      if (s / lim > peorS.veces) Object.assign(peorS, { s, lim, chico, veces: s / lim });
+    };
+    LADOS.filter((l) => vuCara[l] > phiVc + 1e-3).forEach((l) => { sPideCm = Math.max(sPideCm, sCaraCm(l)); });
+    if (ee && tieneConf) {
+      if (sis === "no_sismica") LADOS.forEach((l) => {
+        const phi = phiVnCara(l);
+        if (vuCara[l] - phi > vuEnLo - phiVnResto) { vuEnLo = vuCara[l]; phiVnResto = phi; sCritica = sCaraCm(l); }
+      });
+      for (let dx = 0.05; dx < Math.min(desde, Ln / 2) - 1e-9; dx += 0.05) {
+        LADOS.forEach((l) => {
+          const abierto = sEn(l, dx) > er.So + 1e-3;
+          if (abierto) sinCerrar = true;
+          if (abierto || sis === "no_sismica") { revisar(l, dx, phiVc); revisarS(l, dx); }
+        });
+      }
+    }
+    for (let dx = desde; dx <= Ln / 2 + 1e-9; dx += 0.05) LADOS.forEach((l) => revisar(l, dx, phiVc));
+    if (ee) for (let dx = desde; dx <= Ln / 2 + 1e-9; dx += 0.01) LADOS.forEach((l) => revisarS(l, dx));   // un hueco puede caer entre dos puntos
 
     const etq = sis === "porticos" ? "Mpr" : "Mn";
     const luzEtq = cfg.luz_cortante === "libre" ? "Ln (luz libre)" : "L (luz del modelo)";
     const etqVuDis = comoMuros ? "Vu = máx(análisis, mín((a), (b)))" : sis === "porticos" ? "Vu = máx((a), análisis)" : "Vu";
     // Solo gravedad: sin cortante por capacidad ni sismo × 2.5 (rige el Vu del análisis)
     const filasCapacidad: [string, string, ReactNode, ReactNode][] = sis === "no_sismica" ? [] : [
-      // Mpr = 1.25·ϕMn/0.9 (Mn = ϕMn/0.9 en muros) de los ϕMn de la tabla de flexión: el (M+)/(M−) dice cuál cara
+      // Mpr = 1.25·ϕMn/0.9 o con 1.25·fy (Mn = ϕMn/0.9 en muros) de los ϕMn de la tabla de flexión: el (M+)/(M−) dice cuál cara
       [`${etq},i (cara izquierda)`, "tonf·m", `${f2(sismoID.i)} (M+)`, `${f2(sismoDI.i)} (M−)`],
       [`${etq},d (cara derecha)`, "tonf·m", `${f2(sismoID.d)} (M−)`, `${f2(sismoDI.d)} (M+)`],
       [luzEtq, "m", f2(Lcap), f2(Lcap)],
@@ -594,10 +671,10 @@ export function calcularBloquesTramo(
       // El sismo × 2.5 es de muros o dual I (E.060 21.4.3 b); en pórticos o dual II no aplica
       ...(comoMuros ? [[`(b) V con sismo × 2.5: 1.25(CM + CV) ± 2.5CS${tr?.casos?.SZ ? " ± CSV" : ""}, 0.9CM ± 2.5CS${tr?.casos?.SZ ? " ± CSV" : ""}`, "tonf", f2(sismo25Der), f2(sismo25Izq)] as [string, string, ReactNode, ReactNode]] : []),
       ["Vu del análisis (en la cara)", "tonf", f2(vuD_der), f2(vuD_izq)],
-      [etqVuDis, "tonf", f2(vuDisDer), f2(vuDisIzq)],
+      [etqVuDis, "tonf", f2(vuCara.der), f2(vuCara.izq)],
       [
-        vcCero ? "ϕVc en confinamiento (Vc = 0, ACI 318 18.6.5.2)" : est.formula_vc === "detallada" ? "ϕVc (fórmula detallada 11.3.2)" : "ϕVc = ϕ·0.53√f'c·b·d",
-        "tonf", f2(phiVcConf), f2(phiVcConf),
+        est.formula_vc === "detallada" ? "ϕVc (fórmula detallada 11.3.2)" : "ϕVc = ϕ·0.53√f'c·b·d",
+        "tonf", f2(phiVc), f2(phiVc),
       ],
       ["Vs = (Vu − ϕVc)/ϕ", "tonf", f2(dS.Vs), f2(iS.Vs)],
       ["Estribo", "-", `Ø${nomEst} · ${nRamas} ramas`, `Ø${nomEst} · ${nRamas} ramas`],
@@ -605,57 +682,35 @@ export function calcularBloquesTramo(
       ["s por cálculo = Av·fy·d/Vs", "cm", sTxt(dS.sCalc), sTxt(iS.sCalc)],
       ["s máx. por Av mín = Av·fy/(máx(0.2√f'c, 3.5)·b)", "cm", dS.usaAvMin ? f1(sAvMin) : "—", iS.usaAvMin ? f1(sAvMin) : "—"],
       ["Criterio de s", "-", dS.criterio, iS.criterio],
-      ["s requerido", "cm", dS.sReq === null ? "No se puede diseñar" : f1(dS.sReq), iS.sReq === null ? "No se puede diseñar" : f1(iS.sReq)],
+      ["s requerido", "cm", dS.sReq === null ? "No se puede diseñar" : sTxt(dS.sReq), iS.sReq === null ? "No se puede diseñar" : sTxt(iS.sReq)],
       ["s máx. en confinamiento", "cm", f1(sMaxConfCm), f1(sMaxConfCm)],
-      ["s colocado (zona de confinamiento)", "cm", f1(sCm), f1(sCm)],
-      ["ϕVn = ϕ(Vc + Vs)", "tonf", f2(phiVnCol), f2(phiVnCol)],
-      ["ϕVn ≥ Vu", "-", <Estado ok={phiVnCol >= vuDisDer - 1e-3} />, <Estado ok={phiVnCol >= vuDisIzq - 1e-3} />],
+      ["s colocado (zona de confinamiento)", "cm", f1(sCaraCm("der")), f1(sCaraCm("izq"))],
+      ["ϕVn = ϕ(Vc + Vs)", "tonf", f2(phiVnCara("der")), f2(phiVnCara("izq"))],
+      ["ϕVn ≥ Vu", "-", <Estado ok={phiVnCara("der") >= vuCara.der - 1e-3} />, <Estado ok={phiVnCara("izq") >= vuCara.izq - 1e-3} />],
     ] as [string, string, ReactNode, ReactNode][]).map(([c, u, id, di]): [string, string, ReactNode, ReactNode] => [c, u, di, id]);
 
     // Verificaciones normativas de corte y confinamiento (incluye E.060 7.11.1 para A's en compresión)
     const artConf = cfg.norma_e060 === "2019" ? "2019" : sis === "porticos" ? "21.5.3.2" : "21.4.4.4";
     const artFuera = cfg.norma_e060 === "2019" ? "2019" : sis === "porticos" ? "21.5.3.4" : "21.4.4.5";
     const s1MaxCm = 5;
-    // Cortante de diseño a una distancia de la cara: Ve lineal y envolvente del análisis, con el criterio de la cara (E.060 11.5)
-    const vuA = (dx: number): number => (curva ? Math.max(...([["izq", visoIzq, vCapDI, vCapID], ["der", visoDer, vCapID, vCapDI]] as const).map(([lado, viso, va, vb]) => {
-      const x = lado === "izq" ? (tr?.x_inicio ?? 0) + dx : (tr?.x_fin ?? Ln) - dx;
-      const vg = viso * Math.max(0, 1 - (2 * dx) / Ln);
-      const ve = Math.max(vg + va, Math.abs(vg - vb));
-      const an = Math.max(Math.abs(interpEn(curva.x_global, curva.Vu_max, x)), Math.abs(interpEn(curva.x_global, curva.Vu_min, x)));
-      const v25 = cortanteSismo25(tr, lado === "izq" ? dx : Ln - dx) ?? vg + (2.5 * Math.abs(interpEn(curva.x_global, curva.Vu_max, x) - interpEn(curva.x_global, curva.Vu_min, x))) / 2;
-      return comoMuros ? Math.max(an, Math.min(ve, v25)) : sis === "porticos" ? Math.max(an, ve) : an;
-    })) : vuDisMax);
-    // Punto más exigido fuera del confinamiento, con la separación que realmente hay en cada punto (transición o resto)
-    const phiVnEn = (dx: number) => {
-      const sM = er ? separacionEstribo(er, dx) : sncCm / 100;
-      return phiVc + 0.85 * (sM > 1e-6 ? Math.min(vsMax, (Av * sec.fy * dCorte) / (sM * 100 * 1000)) : 0);
-    };
-    let vuEnLo = 0, phiVnResto = phiVnEn(Ln / 2);
-    // En el confinamiento, So (con su piso de 5 cm) frente al Vu de la cara, como el motor (11.1.1)
-    const phiVnConf = phiVc + 0.85 * (sCm > 1e-6 ? Math.min(vsMax, (Av * sec.fy * dCorte) / (sCm * 1000)) : 0);
-    // Solo gravedad: no hay zona confinada que cubra los extremos; se revisa desde la cara del apoyo
-    const desde = er ? finConfinamiento(er) : sis === "no_sismica" ? 0 : Math.min((2 * h) / 100, Ln / 2);
-    for (let dx = desde; dx <= Ln / 2 + 1e-9; dx += 0.05) {
-      const vu = vuA(dx), phi = phiVnEn(dx);
-      if (vu - phi > vuEnLo - phiVnResto) { vuEnLo = vu; phiVnResto = phi; }
-    }
-    const vuCentro = vuA(Ln / 2);
+    const vuCentro = vuA(Ln / 2), chicoCentro = esChico(vuCentro, phiVc);
     const vsReqResto = Math.max(0, vuCentro / 0.85 - phiVc / 0.85);
-    // Vu ≤ ϕVc/2: s = mín(16 db, 48 de, b), criterio ACI 318
-    const limFuera = aci && vuCentro <= phiVc / 2 ? Math.min(16 * dbLongMin, 48 * dbEst, b)
-      : vsReqResto <= (1.1 * Math.sqrt(sec.fc) * b * dCorte) / 1000 ? Math.min(dCorte / 2, 60) : Math.min(dCorte / 4, 30);
+    const limFuera = limS(vsReqResto, chicoCentro);
+    // La separación del resto frente a su límite al centro; en lo editado, si ahí cumple, el punto que peor lo pasa
+    const pasaCentro = sncCm > limFuera + 1e-6, exento = pasaCentro && sinExigir && vuCentro <= phiVc;
+    const sResto = (pasaCentro && !exento) || !peorS.s ? { s: sncCm, lim: limFuera, chico: chicoCentro, exento } : { ...peorS, exento: false };
     // Fuera del confinamiento: el cortante donde termina la zona confinada y la separación que pide, para justificar el
     // «resto» de los estribos (s ≤ d/2: E.060 21.4.4.5 / 21.5.3.4)
     const vuFuera = vuA(desde), fS = detalleS(vuFuera, phiVc);
     // Si el confinamiento cubre todo el tramo no hay zona fuera de él
-    const hayFuera = desde < Ln / 2 - 1e-6;
+    const hayFuera = desde < Ln / 2 - 1e-6 || sinCerrar;
     const filasFuera: [string, string, string][] = !hayFuera ? [] : [
       ["Vu al terminar el confinamiento", "tonf", f2(vuFuera)],
       ["Vs = (Vu − ϕVc)/ϕ", "tonf", f2(fS.Vs)],
       ["s por cálculo = Av·fy·d/Vs", "cm", sTxt(fS.sCalc)],
       ...(fS.usaAvMin ? [["s máx. por Av mín = Av·fy/(máx(0.2√f'c, 3.5)·b)", "cm", f1(sAvMin)] as [string, string, string]] : []),
-      ["s máx. fuera del confinamiento", "cm", f1(limFuera)],
-      ["s requerido", "cm", fS.sReq === null ? "No se puede diseñar" : f1(Math.min(fS.sReq, limFuera))],
+      ["s máx. fuera del confinamiento", "cm", fS.libre ? "—" : f1(limFuera)],
+      ["s requerido", "cm", fS.sReq === null ? "No se puede diseñar" : fS.libre ? "—" : f1(Math.min(fS.sReq, limFuera))],
       // Lo colocado donde termina el confinamiento: la transición, si la hay, y luego el resto
       ...((er?.n_transicion ?? 0) > 0 && er?.S_transicion
         ? [["s colocado (transición)", "cm", `${er.n_transicion} @ ${f1(er.S_transicion * 100)}`] as [string, string, string]] : []),
@@ -664,19 +719,21 @@ export function calcularBloquesTramo(
       // ese punto no es el borde del confinamiento (la primera sección con la separación de afuera, una transición,
       // cargas), su Vu se dice: es el mismo del resumen de verificaciones
       ...(Math.abs(vuEnLo - vuFuera) > 0.005 ? [["Vu en la sección crítica", "tonf", f2(vuEnLo)] as [string, string, string]] : []),
+      ...(ee && sCritica > sncCm + 0.05 ? [["s en la sección crítica", "cm", f1(sCritica)] as [string, string, string]] : []),
       ["ϕVn = ϕ(Vc + Vs)", "tonf", f2(phiVnResto)],
       ["ϕVn ≥ Vu", "-", phiVnResto >= vuEnLo - 1e-3 ? "Cumple" : "No cumple"],
     ];
     filasCorteIzq.push(...filasFuera.map(([c, u, v]): [string, string, ReactNode, ReactNode] => [`Fuera de 2h: ${c}`, u, v, v]));
     const tsvCelda = (v: ReactNode): string => (typeof v === "string" ? v : (v as { props?: { ok?: boolean } })?.props?.ok ? "OK" : "NO");
     const tsvCorteIzq = filasCorteIzq.map(([c, u, v1, v2]) => [c, u, tsvCelda(v1), tsvCelda(v2)]);
-    const exigeAvMin = vuDisMax > phiVc / 2;
     const dbEstMinMm = dbLongMax > 2.54 + 1e-6 ? 12.7 : sis === "porticos" || dbLongMax > 1.6 ? 9.5 : 8.0;
     const lim711 = Math.min(16 * dbCompMin, 48 * dbEst, b);
     const reqAsCentro = flex.cols[3].doble.requiere_As;
     const reqAsCara = flex.cols.some((c, idx) => idx !== 3 && c.doble.requiere_As);
     const algunaReqAs = reqAsCentro || reqAsCara;
-    const sEval711 = reqAsCentro ? Math.max(sCm, sncCm) : sCm;
+    const sCarasCm = ee ? Math.max(sCm, ...LADOS.map(sCaraCm)) : sCm;
+    const sConAvMin = sinExigir ? sPideCm : vuDisMax > phiVc / 2 ? Math.max(sCarasCm, sFueraCm) : 0;
+    const sEval711 = reqAsCentro ? Math.max(sCarasCm, sFueraCm) : sCarasCm;
     const ok711 = !algunaReqAs || sEval711 <= lim711 + 1e-6;
 
     // `estado`: fila informativa (no es falla): su texto va en la columna «Estado» en lugar de Cumple / No cumple
@@ -694,10 +751,10 @@ export function calcularBloquesTramo(
           { desc: "Primer estribo a la cara", norma: artConf, unidad: "cm", lim: `≤ ${s1MaxCm}`, col: f1(s1Cm), ok: s1Cm <= s1MaxCm + 1e-6 },
           { desc: "Diámetro de estribo ≥ mínimo según la barra", norma: artConf, unidad: "mm", lim: f1(dbEstMinMm), col: f1(dbEst * 10), ok: dbEst * 10 >= dbEstMinMm - 0.1 },
           { desc: "Con A's requerido: s ≤ 16 db, 48 de, b", norma: "7.11.1", unidad: "cm", lim: f1(lim711), col: f1(sEval711), ok: ok711 },
-          { desc: aci && vuCentro <= phiVc / 2 ? "Fuera del confinamiento s ≤ mín(16 db, 48 de, b) (Vu ≤ ϕVc/2, ACI 318)" : limFuera < dCorte / 2 ? "Fuera del confinamiento s ≤ d/4 (Vs > 1.1√f'c·b·d)" : "Fuera del confinamiento s ≤ d/2", norma: artFuera, unidad: "cm", lim: f1(limFuera), col: f1(sncCm), ok: sncCm <= limFuera + 1e-6 },
+          { desc: sResto.chico ? "Fuera del confinamiento s ≤ mín(16 db, 48 de, b) (Vu ≤ ϕVc/2, ACI 318)" : sResto.lim < dCorte / 2 ? "Fuera del confinamiento s ≤ d/4 (Vs > 1.1√f'c·b·d)" : "Fuera del confinamiento s ≤ d/2", norma: artFuera, unidad: "cm", lim: f1(sResto.lim), col: f1(sResto.s), ok: sResto.exento || sResto.s <= sResto.lim + 1e-6, ...(sResto.exento ? { estado: "No se exige" } : {}) },
           ...(sis !== "no_sismica" ? [{ desc: "ϕVn ≥ Vu en el confinamiento", norma: "11.5", unidad: "tonf", lim: f2(vuDisMax), col: f2(phiVnConf), ok: phiVnConf >= vuDisMax - 1e-3 }] : []),
           ...(hayFuera ? [{ desc: "ϕVn ≥ Vu fuera del confinamiento", norma: "11.5", unidad: "tonf", lim: f2(vuEnLo), col: f2(phiVnResto), ok: phiVnResto >= vuEnLo - 1e-3 }] : []),
-          ...(exigeAvMin ? [{ desc: "Av ≥ Av mín: s ≤ Av·fy / (máx(0.2√f'c, 3.5)·b)", norma: "11.5.6.3", unidad: "cm", lim: f1(sAvMin), col: f1(Math.max(sCm, sncCm)), ok: Math.max(sCm, sncCm) <= sAvMin + 1e-6 }] : []),
+          ...(sConAvMin > 0 ? [{ desc: "Av ≥ Av mín: s ≤ Av·fy / (máx(0.2√f'c, 3.5)·b)", norma: "11.5.6.3", unidad: "cm", lim: f1(sAvMin), col: f1(sConAvMin), ok: sConAvMin <= sAvMin + 1e-6 }] : []),
           { desc: "Vu diseño ≤ ϕVn máx (Vs ≤ 2.1√f'c·b·d)", norma: "11.5.7.9", unidad: "tonf", lim: f2(phiVnMax), col: f2(vuDisMax), ok: vuDisMax <= phiVnMax + 1e-3 },
           // Torsión: la fila del umbral solo informa si se desprecia; decide la resistencia máxima de la sección (biela)
           ...(est.torsion
@@ -722,7 +779,7 @@ export function calcularBloquesTramo(
     // Solo gravedad: sin zona de confinamiento (cap. 21); rigen la separación y el ϕVn del cap. 11 en todo el tramo y el
     // diámetro mínimo del estribo de 7.10.5.1, como en el motor
     if (sis === "no_sismica" && !est.viga_chata) {
-      const conf = new Set(itemsVerCorte.filter((it) => it.norma === artConf && !it.desc.startsWith("Diámetro")));
+      const conf = new Set(itemsVerCorte.filter((it) => it.norma === artConf && !/^(Diámetro|Fuera del confinamiento)/.test(it.desc)));
       itemsVerCorte = itemsVerCorte.filter((it) => !conf.has(it)).map((it) =>
         it.desc.startsWith("Diámetro") ? { ...it, norma: "7.10.5.1" }
           : it.norma === artFuera ? { ...it, desc: it.desc.replace("Fuera del confinamiento s", "Estribos: s"), norma: "11.5.5" }
@@ -769,8 +826,21 @@ export function calcularBloquesTramo(
       Tu: tuCaras, TuCentro: tuFuera,
       Vu: vuDisMax, Vs: Math.max(vsReqDer, vsReqIzq), VsCentro: Math.max(0, (vuA(lo) - phiVc) / 0.85),
       excedentes: [{ sup: sobra(0), inf: sobra(2) }, { sup: flex.excSupCentro, inf: sobra(3) }, { sup: sobra(1), inf: sobra(4) }], compatibilidad: torsionCompatibilidad(cfg, k),
-      sEstribo: Math.max(sCm, sncCm), dbLong: dbLongMax,
+      sEstribo: ee ? Math.max(sCm, sncCm) : Math.max(est.So, est.Snc) * 100, dbLong: dbLongMax,
     }) : null;
+    // Estribos editados de un tramo que se diseña por torsión: lo colocado frente a corte + torsión, Ph/8, 30 cm y el
+    // estribo mínimo (motor: DisenoTorsion.evaluar_torsion)
+    const zonaTorsion = !ee || est.viga_chata || !torsion?.requiere ? null
+      : [{ s: sCarasCm, lim: torsion.sTorsion }, { s: hayFuera ? sFueraCm : 0, lim: torsion.sTorsionCentro }]
+        .map((z) => ({ s: z.s, lim: Math.min(z.lim, torsion.sLimite, torsion.sMinimo) })).reduce((m, z) => (z.s / z.lim > m.s / m.lim ? z : m));
+    if (zonaTorsion) {
+      itemsVerCorte.push({ desc: "Torsión: s ≤ s máx", norma: "11.6", unidad: "cm", lim: f1(zonaTorsion.lim), col: f1(zonaTorsion.s),
+        ok: zonaTorsion.s <= Math.max(zonaTorsion.lim, S_MIN_CM) + 1e-6 });
+    }
+    // Con barras o estribos editados, la resistencia máxima se rehace con ellos (otro Aoh, otro Vu): la del motor es del diseño
+    if ((ee || hayEdicionBarras) && torsion?.requiere) {
+      itemsVerCorte = itemsVerCorte.map((it) => (it.desc.startsWith("Torsión: resistencia máxima") ? { ...it, col: f2(torsion.dc), ok: torsion.dc <= 1 } : it));
+    }
     // Torsión en el resumen de la memoria con los mismos valores de su párrafo (Tu de las caras y de fuera de Lo, umbral,
     // D/C y si se diseña, de la app); sin el torsor en el modelo, los del motor. La tabla de diseño y los avisos siguen
     // con las filas del motor (itemsVerCorte)
@@ -787,6 +857,7 @@ export function calcularBloquesTramo(
               desc: "Torsión: resistencia máxima de la sección (D/C ≤ 1)", tex: texBiela, norma: "11.6.3.1", unidad: "-",
               lim: "1.00", col: f2(torsion.dc), ok: torsion.dc <= 1,
             }] : []),
+            ...linea(fila("Torsión: s ≤"), ["Torsión: ", "s \\le s_{máx}"]),
           ];
 
     return {
@@ -801,13 +872,14 @@ export function calcularBloquesTramo(
       tsvCorteIzq,
       filasFuera,
       /** Columna de filasCorteIzq con el mayor Vu: 2, sismo der. → izq.; 3, sismo izq. → der. */
-      gobierna: vuDisDer >= vuDisIzq ? 3 : 2,
-      corte: { phiVn: phiVnCol, vuDer: vuDisDer, vuIzq: vuDisIzq },
+      gobierna: vuCara.der >= vuCara.izq ? 3 : 2,
+      /** Cortante junto a cada cara. */
+      corte: LADOS.map((lado) => ({ lado, vu: vuCara[lado], phiVn: phiVnCara(lado) })),
       conf: {
         vigaChata: !!est.viga_chata, artConf, artFuera, s1MaxCm, s1Cm, dCorte, dbLongMin, multDbLong, dbEst, topeConfCm,
-        sMaxConfCm, loReal, sCm, sncCm, tieneConf, d4, usa24de: lim.usa24de, d4Min15: lim.d4Min15,
+        sMaxConfCm, loReal, sCm, sncCm, tieneConf, sinConf, d4, usa24de: lim.usa24de, d4Min15: lim.d4Min15,
         /** Rama de s máx. fuera del confinamiento (las mismas condiciones de limFuera), para escribir su fórmula. */
-        fueraCriterio: (aci && vuCentro <= phiVc / 2 ? "aci" : vsReqResto <= (1.1 * Math.sqrt(sec.fc) * b * dCorte) / 1000 ? "d2" : "d4") as "aci" | "d2" | "d4",
+        fueraCriterio: (chicoCentro ? "aci" : vsReqResto <= 1.1 * raizVs ? "d2" : "d4") as "aci" | "d2" | "d4",
       },
       /** Resumen de verificaciones de la memoria (flexión, corte y torsión), una línea por regla; los avisos de gancho al
        *  final, como en la matriz de todos los tramos. */

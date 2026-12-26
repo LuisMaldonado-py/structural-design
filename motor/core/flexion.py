@@ -21,7 +21,7 @@ class DisenoFlexion:
         self.sistema = sistema_estructural.lower().strip()
         self.considerar_4_3 = considerar_4_3
         self.considerar_compresion = considerar_compresion
-        self.minimo_14_fy = minimo_14_fy     # criterio ACI 318: As mín también ≥ 14.06·b·d/fy
+        self.minimo_14_fy = minimo_14_fy     # criterio ACI 318: As mín también ≥ 14·b·d/fy
         self.phi_f = PHI_FLEXION
 
     # Límites de cuantía (E.060 Cap. 10 y 21)
@@ -49,7 +49,7 @@ class DisenoFlexion:
     def As_min_formula(self, d_val: float) -> tuple:
         """(As mínimo por cuantía, As que da ϕMn = 1.2·Mcr), en cm²."""
         as_min_ec1 = (0.7 * math.sqrt(self.mat.fc) / self.mat.fy) * self.sec.b * d_val
-        as_min_ec2 = (14.06 / self.mat.fy) * self.sec.b * d_val
+        as_min_ec2 = (14.0 / self.mat.fy) * self.sec.b * d_val
         as_min_mcr = max(0.0, self._as_para_momento(1.2 * self.sec.Mcr(self.mat.fr), d_val))
         as_min_base = max(as_min_ec1, as_min_ec2) if self.minimo_14_fy else as_min_ec1
         return as_min_base, as_min_mcr
@@ -140,7 +140,7 @@ class DisenoFlexion:
         return 0.7 * math.sqrt(self.mat.fc) / self.mat.fy
 
     def As_min(self, d_val: float) -> float:
-        """As mínimo (cm²). ACI 318: máx(0.7√f'c/fy, 14.06/fy)·b·d. E.060: máx(0.7√f'c/fy·b·d, As de 1.2·Mcr)."""
+        """As mínimo (cm²). ACI 318: máx(0.7√f'c/fy, 14/fy)·b·d. E.060: máx(0.7√f'c/fy·b·d, As de 1.2·Mcr)."""
         base, mcr = self.As_min_formula(d_val)
         return base if self.minimo_14_fy else max(base, mcr)
 

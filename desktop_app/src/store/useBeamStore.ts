@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { gruposPisosVigentes, nivelesTipicoEtabs, pisoMaestro, pisosMaestros } from "../lib/pisosEtabs";
+import { gruposPisosVigentes, mismoModelo, nivelesDelGrupo, pisoMaestro } from "../lib/pisosEtabs";
 import { clavePierDe } from "../lib/pierMuro";
 import { backend, modoBackend, type FuenteModelo, type ModoBackend } from "../api/backend";
 import { recalcularCapacidad, type CasoDeflexion } from "../engine/capacidad";
@@ -21,7 +21,7 @@ export const NOMBRE_MODO: Record<ModoDiseno, string> = { vigas: "vigas", columna
 
 export type Tema = "claro" | "oscuro";
 export type ColorArea = "albanileria" | "concreto";
-export type Modal = null | "etabs" | "armado" | "memoria" | "pisos" | "tabla" | "acerca" | "dxf" | "corte" | "secciones" | "ayuda"
+export type Modal = null | "etabs" | "columnas_sin_medidas" | "armado" | "memoria" | "pisos" | "tabla" | "acerca" | "dxf" | "corte" | "secciones" | "ayuda"
   | "filtros" | "colores" | "elevaciones" | "config_columnas" | "memoria_columna" | "cuadro_columnas" | "pisos_columnas" | "secciones_columnas"
   | "memoria_muro" | "secciones_cimentacion" | "suelo_cimentacion" | "memoria_zapata" | "discretizar_muros"
   | "config_losas" | "secciones_losas" | "metrado_losas" | "memoria_losa" | "tipicos_losas"
@@ -174,7 +174,7 @@ export const filtroDe = (v: Visibilidad): FiltroElementos => ({ vigas: v.vigas, 
 const CONFIG_INICIAL: ConfiguracionArmado = {
   sistema_estructural: "porticos", diametros_corridas: ['1/2"', '5/8"', '3/4"'], diametros_bastones: ['1/2"', '5/8"', '3/4"'],
   diametros_estribos: ['3/8"'], n_ramas_estribo: 2,
-  norma_e060: "2009", criterios_aci: true, regla_4_3: true, vc_cero_confinamiento: false, factor_07_gancho: true,metodo_peralte_d: "practico", d_practico_1capa: 6, d_practico_2capas: 8,
+  norma_e060: "2009", criterios_aci: true, regla_4_3: true, mpr_por_fy: false, factor_07_gancho: true,metodo_peralte_d: "practico", d_practico_1capa: 6, d_practico_2capas: 8,
   rec_libre: 4, formula_vc: "simplificada", factor_servicio_vg: 1.25, criterio_corte: "envolvente_exacta", coef_baston_sup: 3,
   coef_baston_inf_continuo: 5, coef_baston_inf_apoyado: 7, distancia_minima_extender_gancho: 0.3, distancia_unir_barras: 0.5, max_escalones: 2,
   ahorro_minimo_escalon: 0.15, h_gancho_sup: 0.2, h_gancho_inf: 0.15, viga_chata_sin_vc_estribos: true, h_max_viga_chata: 25,
@@ -321,7 +321,8 @@ interface EstadoBeam {
   inicializar: () => Promise<void>;
   cargarModelo: (fuente: FuenteModelo, op?: OpcionesImportar) => Promise<boolean>;
   setNivel: (n: string) => void;
-  moverNivel: (delta: 1 | -1) => void;
+  /** `maestro`: el piso que se muestra por cada uno (losas); sin él, el piso maestro de vigas o cada piso. */
+  moverNivel: (delta: 1 | -1, maestro?: (nivel: string) => string) => void;
   setFiltroNiveles: (f: FiltroNiveles) => void;
   toggleVisible: (k: keyof Visibilidad) => void;
   setModoDiseno: (m: ModoDiseno) => void;
@@ -401,9 +402,9 @@ export const nombrePortico = (v: Pick<VigaEdificio, "eje" | "nivel">): string =>
  *  estado «No cumple: cortante», como el de columnas y placas. */
 const FALLA_VIGA: Record<string, string> = {
   flexion: "flexión", phi_pos: "flexión", corrida_cuarto: "flexión", corrida_n: "flexión", corrida_min: "flexión", as_max: "flexión", seccion: "flexión",
-  cortante: "cortante", chata: "cortante", v_conf: "cortante", v_resto: "cortante", av_min: "cortante", v_max: "cortante", vs_max: "cortante",
+  cortante: "cortante", chata: "cortante", v_conf: "cortante", v_resto: "cortante", v_tramo: "cortante", av_min: "cortante", v_max: "cortante", vs_max: "cortante",
   montaje: "estribos", lo: "estribos", so: "estribos", primero: "estribos", de: "estribos", s_compresion: "estribos", resto: "estribos",
-  torsion: "torsión", capas: "barras que no caben",
+  torsion: "torsión", s_torsion: "torsión", capas: "barras que no caben",
 };
 /** Sin clave propia (p. ej. «ρ ≤ ρmax (As inf) centro de vano») la falla se nombra por su familia, nunca con el texto del
  *  motor; si no se reconoce, queda solo «No cumple». */
@@ -460,9 +461,15 @@ export function mismaGeometria(a: VigaEdificio, b: VigaEdificio): boolean {
     && pa.every((q, i) => Math.abs(q.dimension_paralela - pb[i].dimension_paralela) <= 0.01);
 }
 
-const claveGrupo = (x: VigaEdificio, gp: Record<string, string>, ge: Record<string, string>) =>
+export const claveGrupo = (x: VigaEdificio, gp: Record<string, string>, ge: Record<string, string>) =>
   `${gp[x.nivel] && gp[x.nivel] !== "Independiente" ? gp[x.nivel] : x.nivel}|` +
   `${ge[x.eje] && ge[x.eje] !== "Independiente" ? ge[x.eje] : x.eje}|${x.direccion}`;
+
+/** Lo que el usuario decidió en un pórtico, sus tramos y sus apoyos (gravedad, torsión de equilibrio, acero de corrido). */
+const decisiones = (cfg: ConfigProyecto, id: string): string => JSON.stringify([
+  cfg.gravedad_vigas?.[id] ?? null, [...(cfg.gravedad_tramos?.[id] ?? [])].sort((a, b) => a - b), [...(cfg.torsion_equil_tramos?.[id] ?? [])].sort((a, b) => a - b),
+  Object.entries(cfg.continuidad_apoyos?.[id] ?? {}).map(([k, d]) => [k, d.corrida ?? null, d.bastones ?? null]).filter((q) => q[1] !== null || q[2] !== null).sort((a, b) => Number(a[0]) - Number(b[0])),
+]);
 
 /**
  * Pórticos que se diseñan juntos con la envolvente (pisos y ejes típicos). Los de un mismo grupo con otra geometría no
@@ -488,6 +495,32 @@ export function representanteViga(ed: Edificio, v: VigaEdificio, gp: Record<stri
   const miembros = ed.vigas.filter((x) => ids.has(x.id_viga));
   const maestro = pisoMaestro(ed, gp, v.nivel);
   return (miembros.find((x) => x.nivel === maestro) ?? miembros[0]).id_viga;
+}
+
+/** Al agrupar mandan las decisiones del piso maestro: pasan a los pórticos iguales de su grupo, como las que se toman después. */
+function decisionesDelMaestro(ed: Edificio, gp: Record<string, string>, ge: Record<string, string>, cfg: ConfigProyecto): ConfigProyecto {
+  const gravedad_vigas = { ...cfg.gravedad_vigas }, gravedad_tramos = { ...cfg.gravedad_tramos }, torsion_equil_tramos = { ...cfg.torsion_equil_tramos }, continuidad_apoyos = { ...cfg.continuidad_apoyos };
+  /** Cada grupo con su representante: el pórtico del piso maestro o, si no está en él, el primero. */
+  const porGrupo = (clave: (v: VigaEdificio) => string, f: (m: string, x: VigaEdificio) => void) => {
+    const vistas = new Set<string>();
+    ed.vigas.forEach((v) => {
+      if (vistas.has(v.id_viga)) return;
+      const k = clave(v), grupo = ed.vigas.filter((x) => clave(x) === k && mismaGeometria(v, x)), maestro = pisoMaestro(ed, gp, v.nivel);
+      grupo.forEach((x) => vistas.add(x.id_viga));
+      const m = (grupo.find((x) => x.nivel === maestro) ?? grupo[0]).id_viga;
+      grupo.filter((x) => x.id_viga !== m).forEach((x) => f(m, x));
+    });
+  };
+  porGrupo((v) => claveGrupo(v, gp, ge), (m, x) => {
+    const manual = cfg.gravedad_vigas?.[m];
+    if (manual === undefined || manual === (motivoAutomatico(cfg, ed, x) !== null)) delete gravedad_vigas[x.id_viga]; else gravedad_vigas[x.id_viga] = manual;
+  });
+  // Lo decidido por tramo y por apoyo, entre los que comparten diseño: un sótano por gravedad no manda sobre los pisos sísmicos
+  const conGravedad = { ...cfg, gravedad_vigas }, sistema = new Map(ed.vigas.map((v) => [v.id_viga, sistemaDeViga(conGravedad, ed, v)]));
+  porGrupo((v) => `${claveGrupo(v, gp, ge)}|${sistema.get(v.id_viga)}`, (m, x) => {
+    [gravedad_tramos, torsion_equil_tramos, continuidad_apoyos].forEach((r: Record<string, unknown>) => { if (r[m]) r[x.id_viga] = r[m]; else delete r[x.id_viga]; });
+  });
+  return { ...conGravedad, gravedad_tramos, torsion_equil_tramos, continuidad_apoyos };
 }
 
 /** Grupos de dos o más pórticos, para diseñar todo el edificio de una vez. */
@@ -541,11 +574,13 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
   // Tareas del motor en curso: el indicador se apaga cuando termina la última, no la primera
   let enCurso = 0;
   const ocupado = async <T,>(mensaje: string, fn: () => Promise<T>): Promise<T | undefined> => {
+    const { edificioOriginal } = get();
     enCurso += 1;
     set({ ocupado: true, mensaje, error: null });
     try {
       return await fn();
     } catch (e) {
+      if (get().edificioOriginal !== edificioOriginal) return undefined;   // se abrió otro modelo: ese error es del anterior
       const msg = e instanceof Error ? e.message : String(e);
       set({ error: msg, mensaje: `Error: ${msg}` });
       return undefined;
@@ -563,7 +598,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
 
   /**
    * Pórticos a los que se copia una decisión tomada en uno (marca de un tramo, acero de corrido por un apoyo): el mismo
-   * pórtico (mismo eje y dirección, mismos tramos) en todo su piso típico de ETABS, y su grupo de diseño típico. No se
+   * pórtico (mismo eje y dirección, mismos tramos) en todo su piso típico, y su grupo de diseño típico. No se
    * cambia piso por piso.
    */
   const destinosTipicos = (id: string): Set<string> => {
@@ -572,7 +607,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
     const destinos = new Set<string>(disenos[id]?.grupo ?? [id]);
     if (!edificio || !v) return destinos;
     idsGrupo(edificio, v, gruposPisos, gruposEjes).forEach((k) => destinos.add(k));
-    const niveles = nivelesTipicoEtabs(edificio, v.nivel);
+    const niveles = nivelesDelGrupo(edificio, gruposPisos, v.nivel).map((n) => n.nombre);
     edificio.vigas.forEach((o) => {
       if (niveles.includes(o.nivel) && o.eje === v.eje && o.direccion === v.direccion && o.viga.tramos.length === v.viga.tramos.length) destinos.add(o.id_viga);
     });
@@ -582,12 +617,15 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
   /** Cambian las reglas de diseño de esos pórticos: sus diseños (y los de sus grupos típicos) ya no valen y la viga activa
    *  se rediseña. */
   const rediseñarConReglas = async (id: string, destinos: Set<string>, cambio: Partial<ConfigProyecto>, texto: string) => {
-    const { config, disenos, resumen } = get();
+    const { config, disenos, resumen, edificioOriginal, lapizPrevio, lapizFuturo } = get();
+    const sinDestinos = <T,>(q: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(q).filter(([k]) => !destinos.has(k)));
     const previos = new Set([...destinos].map((k) => disenos[k]).filter(Boolean));
     const d = { ...disenos }, r = { ...resumen };
     Object.keys(d).forEach((k) => { if (destinos.has(k) || previos.has(d[k])) { delete d[k]; delete r[k]; } });
-    set({ config: { ...config, ...cambio }, disenos: d, resumen: r, proyecto: { ...get().proyecto, cambios: true } });
+    // «Deshacer» el lápiz repondría un diseño con las reglas de antes
+    set({ config: { ...config, ...cambio }, disenos: d, resumen: r, lapizPrevio: sinDestinos(lapizPrevio), lapizFuturo: sinDestinos(lapizFuturo), proyecto: { ...get().proyecto, cambios: true } });
     if (get().vigaActiva === id) await get().seleccionarViga(id);
+    if (get().edificioOriginal !== edificioOriginal) return;   // se abrió otro modelo
     const otros = destinos.size - 1;
     set({ mensaje: `${texto}${otros > 0 ? `; también en ${otros} pórtico(s) de su piso típico` : ""}.` });
   };
@@ -660,6 +698,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       reemplazar(pl2.estribos_render, tramos2, pl._estribosBase ?? { render: pl.estribos_render, tramos: det.tramos.map((t) => t.estribos) });
       set({ mensaje: `${nombrePortico(v)}: estribos rediseñados con las barras editadas.` });
     } catch (e) {
+      if (get().disenos[id] !== pl) return;
       set({ mensaje: `No se pudieron rediseñar los estribos: ${e instanceof Error ? e.message : String(e)}` });
     }
   };
@@ -860,6 +899,10 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
         () => backend.cargarModelo(fuente, op));
       if (!ed) return false;
       useColumnStore.getState().reiniciar();
+      // Lo agrupado y lo decidido por elemento solo siguen si se reimportó el mismo edificio; los típicos de ETABS solo se proponen
+      const reimportado = mismoModelo(get().edificioOriginal, ed);
+      useColumnStore.setState((s) => ({ config: { ...s.config, ...(reimportado ? { pisos_tipicos: gruposPisosVigentes(ed, s.config.pisos_tipicos ?? {}) }
+        : { pisos_tipicos: {}, pisos_tipicos_columna: {}, tramos_pisos: [], secciones_uniformes: [] }) } }));
       const inf = ed.info ?? {};
       const avisos = inf.advertencias?.length ?? 0;
       const avisosMat = inf.avisos_materiales ?? [];
@@ -867,11 +910,11 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       const vistaEtabs = (q: Vista): Partial<Visibilidad> => (q.tipo === "3d" ? { ext: false, trsp: true } : {});
       set({
         edificio: ed, edificioOriginal: ed, seccionesExcluidas: [], proyecto: { ruta: null, nombre: null, cambios: false },
-        // Pisos típicos: los de ETABS, salvo que los elegidos sigan valiendo para este modelo (reimportar el mismo)
-        gruposPisos: gruposPisosVigentes(ed, get().gruposPisos),
-        gruposEjes: Object.keys(get().gruposEjes).every((e) => ed.vigas.some((v) => v.eje === e)) ? get().gruposEjes : {},
+        gruposPisos: reimportado ? gruposPisosVigentes(ed, get().gruposPisos) : {},
+        gruposEjes: reimportado ? Object.fromEntries(Object.entries(get().gruposEjes).filter(([e]) => ed.vigas.some((v) => v.eje === e))) : {},
+        ...(reimportado ? {} : { config: { ...get().config, nivel_gravedad: null, gravedad_vigas: {}, gravedad_tramos: {}, torsion_equil_tramos: {}, continuidad_apoyos: {} } }),
         nivel: ed.niveles[0].nombre, disenos: {}, resumen: {}, ediciones: {},
-        edicionesEstribos: {}, montajeApagado: {}, armadoFijo: {}, lapizPrevio: {}, lapizFuturo: {}, ignoradas: {}, casosDeflexion: {}, historial: {}, vigaActiva: null, vigaHover: null, detalladoAbierto: false, pestanaIzq: "planta",
+        edicionesEstribos: {}, montajeApagado: {}, armadoFijo: {}, lapizPrevio: {}, lapizFuturo: {}, erroresVigas: {}, ignoradas: {}, casosDeflexion: {}, historial: {}, vigaActiva: null, vigaHover: null, detalladoAbierto: false, pestanaIzq: "planta",
         ejeElevacion: null, offsetsApoyos: {}, columnaMovil: null, elementoActivo: null, columnaAbierta: false, muroAbierto: false, zapataAbierta: false, franjaAbierta: false, albanileriaAbierta: false, escaleraAbierta: false, modoDiseno: "vigas",
         visible: { ...get().visible, p: false },
         // De ETABS: dos ventanas, la planta a la izquierda y la 3D a la derecha (el escritorio se rearma al importar)
@@ -891,6 +934,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
             `Importado de ETABS: ${ed.nombre} · ${ed.niveles.length} pisos · ${ed.vigas.length} pórticos · ${ed.columnas.length} columnas` +
             (avisos ? ` · ${avisos} advertencias` : ""),
       });
+      conVista();
       return true;
     },
 
@@ -899,12 +943,12 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       const { edificio, gruposPisos, modoDiseno } = get();
       set({ nivel: edificio && modoDiseno === "vigas" ? pisoMaestro(edificio, gruposPisos, nivel) : nivel });
     },
-    moverNivel: (delta) => {
+    moverNivel: (delta, maestro) => {
       const { edificio, nivel, gruposPisos, modoDiseno } = get();
       if (!edificio) return;
-      const lista = modoDiseno === "vigas" ? pisosMaestros(edificio, gruposPisos) : edificio.niveles.map((n) => n.nombre);
-      const actual = modoDiseno === "vigas" ? pisoMaestro(edificio, gruposPisos, nivel) : nivel;
-      const j = Math.min(lista.length - 1, Math.max(0, lista.indexOf(actual) + delta));
+      const de = maestro ?? ((n: string) => (modoDiseno === "vigas" ? pisoMaestro(edificio, gruposPisos, n) : n));
+      const lista = edificio.niveles.map((n) => n.nombre).filter((n) => de(n) === n);
+      const j = Math.min(lista.length - 1, Math.max(0, lista.indexOf(de(nivel)) + delta));
       set({ nivel: lista[j] });
     },
     setFiltroNiveles: (filtroNiveles) => set({ filtroNiveles }),
@@ -1012,7 +1056,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
     },
     toggleVistaDetalle: (k) => set((s) => ({ vistaDetalle: { ...s.vistaDetalle, [k]: !s.vistaDetalle[k] } })),
     abrirColumna: async (id) => {
-      const col = get().edificio?.columnas.find((c) => c.id === id);
+      const { edificioOriginal } = get(), col = get().edificio?.columnas.find((c) => c.id === id);
       const { idsConfinamiento } = await import("./useAlbanileriaStore");
       if (idsConfinamiento().has(id)) {                      // la diseña Albañilería (E.070), no flexocompresión
         set({ mensaje: `${col?.label ?? id} (${col?.nivel ?? ""}): columna de confinamiento; su diseño está en Albañilería (E.070 27.3).` });
@@ -1023,7 +1067,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       set({ columnaAbierta: true, pestanaIzq: "columna", elementoActivo: `columna:${id}`, ...(col?.nivel ? { nivel: col.nivel } : {}) });
       try {
         const r = await useColumnStore.getState().seleccionar(id);
-        if (r) {
+        if (r && get().edificioOriginal === edificioOriginal) {
           // «C7 (T1) · C30X60 · D/C 0.62 · Cumple · Bottom»: el patrón de placas y vigas, con la sección del modelo y el
           // extremo que manda como en ETABS
           set({ mensaje: `${r.label} (${r.nivel}) · ${r.seccion_etabs || r.seccion.designacion} · ` +
@@ -1036,14 +1080,16 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
     abrirMuro: async (idPlaca) => {
       const pl = get().edificio?.placas.find((p) => p.id === idPlaca);
       if (!pl) return;
-      const nivel = pl.nivel ?? get().nivel;
+      const nivel = pl.nivel ?? get().nivel, { edificioOriginal } = get();
       const idMuro = `${nivel}|${pl.label}`;
       // El pier entero (todos sus paños) queda activo en la planta y la 3D
       const abierto = get().muroAbierto;
       set({ muroAbierto: true, pestanaIzq: "muro", elementoActivo: clavePierDe(get().edificio?.placas ?? [], idPlaca), nivel });
       const { useMuroStore, dcPlaca, estadoPlaca } = await import("./useMuroStore");
+      if (get().edificioOriginal !== edificioOriginal) return;   // se abrió otro modelo
       if (!abierto) useMuroStore.getState().setModoLienzo("armado");   // al abrir: BORDES · Estribos (el armado)
       await useMuroStore.getState().seleccionar(idMuro);
+      if (get().edificioOriginal !== edificioOriginal) return;   // se abrió otro modelo
       const ms = useMuroStore.getState();
       const r = ms.resultados[idMuro];
       // Estado como el de columnas: «P1 (T1) · D/C 0.65 · Cumple» o «… · No cumple: cortante»
@@ -1077,7 +1123,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
     setVigaHover: (vigaHover) => set({ vigaHover }),
 
     seleccionarViga: async (idPedido, abrirDetalle = true) => {
-      const { edificio, disenos, config, gruposPisos, gruposEjes } = get();
+      const { edificio, edificioOriginal, disenos, config, gruposPisos, gruposEjes } = get();
       const vp = vigaDe(edificio, idPedido);
       if (!edificio || !vp) return;
       // Un pórtico de un grupo típico se abre como su representante (piso maestro): es el mismo diseño
@@ -1094,6 +1140,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       const fijo = get().armadoFijo[id];
       const pl = await ocupado(`Diseñando ${nombrePortico(v)}…`, () =>
         ids.length > 1 ? backend.disenarGrupo(ids, config, fijo, sistemasEspeciales(config, edificio)) : backend.disenarViga(id, config, fijo, sistemasEspeciales(config, edificio)));
+      if (get().edificioOriginal !== edificioOriginal) return;   // se abrió otro modelo: este diseño es del anterior
       if (!pl) { set((s) => ({ erroresVigas: { ...s.erroresVigas, [id]: s.error ?? "error del motor" } })); return; }
       if (get().erroresVigas[id]) set((s) => { const e = { ...s.erroresVigas }; delete e[id]; return { erroresVigas: e }; });
       const nuevos: Record<string, PayloadDiseno> = {};
@@ -1239,7 +1286,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       const rec = recalcularCapacidad(pl, ed, get().edicionesEstribos[id] ?? {});
       const barras = barrasParaMotor(rec.barras, ed, (b) => !!ed[b.id_barra] || !!b.fija || enZonaProhibida(b));
       const fijo: ArmadoFijo = { barras, prohibidas };
-      const grupo = pl.grupo ?? [id];
+      const grupo = pl.grupo ?? [id], { edificioOriginal } = get();
       const antes = { disenos: get().disenos, ediciones: get().ediciones, armadoFijo: get().armadoFijo, historial: get().historial };
       // Para «Deshacer»: lo de cada pórtico del grupo tal como estaba antes del lápiz
       const antesLapiz: InstantaneaLapiz = { disenos: {}, ediciones: {}, armadoFijo: {}, historial: {} };
@@ -1256,6 +1303,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
         return { disenos, ediciones, armadoFijo, historial };
       });
       await get().seleccionarViga(id);
+      if (get().edificioOriginal !== edificioOriginal) return;
       const nuevo = get().disenos[id];
       if (!nuevo) {
         set({ ...antes, mensaje: `Lápiz mágico: no se pudo completar el diseño; se restauró el armado anterior. ${get().error ?? ""}` });
@@ -1270,7 +1318,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
     },
 
     disenarTodo: async (nivel) => {
-      const { edificio, config, gruposPisos, gruposEjes } = get();
+      const { edificio, edificioOriginal, config, gruposPisos, gruposEjes } = get();
       if (!edificio) { set({ mensaje: "Importe un modelo de ETABS o abra un proyecto para diseñar." }); return; }
       if (get().ocupado) return;
       const vigas = nivel ? edificio.vigas.filter((v) => v.nivel === nivel) : edificio.vigas;
@@ -1285,7 +1333,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       const t0 = performance.now();
       const res = await ocupado(`Diseñando ${vigas.length} pórticos${nivel ? ` del nivel ${nivel}` : ""}…`, () =>
         backend.disenarTodo(vigas.map((v) => v.id_viga), config, gruposDiseno(edificio, gruposPisos, gruposEjes), sistemasEspeciales(config, edificio)));
-      if (!res) return;
+      if (!res || get().edificioOriginal !== edificioOriginal) return;
       // Un nivel actualiza solo sus pórticos (y los de sus grupos típicos); el resto conserva su resumen
       const resumen = { ...(nivel ? get().resumen : {}), ...Object.fromEntries(res.map((r) => [r.id_viga, r])) };
       const fallan = res.filter((r) => !r.aprobado).length;
@@ -1469,15 +1517,18 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       const igual = (a: Record<string, string>, b: Record<string, string>) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
       if (igual(gruposPisos, s.gruposPisos) && igual(gruposEjes, s.gruposEjes)) { set({ modal: null }); return; }
       // Otra envolvente, otro armado: los diseños y ediciones de los pórticos cuyo grupo cambia ya no valen; los demás se conservan
-      const grupos = ed ? gruposDiseno(ed, gruposPisos, gruposEjes) : [];
+      const config = ed ? decisionesDelMaestro(ed, gruposPisos, gruposEjes, s.config) : s.config;
+      const tocadas = new Set((ed?.vigas ?? []).map((v) => v.id_viga).filter((k) => decisiones(config, k) !== decisiones(s.config, k)));
+      const grupos = ed ? gruposDiseno(ed, gruposPisos, gruposEjes, config) : [];
       const claves = (gs: string[][]) => Object.fromEntries(gs.flatMap((g) => g.map((x) => [x, [...g].sort().join("|")])));
       const antes = claves(ed ? gruposDiseno(ed, s.gruposPisos, s.gruposEjes) : []), despues = claves(grupos);
-      const cambia = (k: string) => (antes[k] ?? k) !== (despues[k] ?? k);
+      const cambia = (k: string) => tocadas.has(k) || (antes[k] ?? k) !== (despues[k] ?? k), sinDecidir = decisiones({ ...s.config, gravedad_vigas: {} }, "");
       const quedan = <T,>(r: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(r).filter(([k]) => !cambia(k)));
-      const editados = new Set([...Object.keys(s.ediciones), ...Object.keys(s.edicionesEstribos), ...Object.keys(s.armadoFijo), ...Object.keys(s.montajeApagado)].filter(cambia));
+      const editados = new Set([...Object.keys(s.ediciones), ...Object.keys(s.edicionesEstribos), ...Object.keys(s.armadoFijo), ...Object.keys(s.montajeApagado)].filter(cambia)
+        .concat([...tocadas].filter((k) => decisiones(s.config, k) !== sinDecidir)));
       if (editados.size && !window.confirm(`Cambian los grupos típicos: se pierden las ediciones de ${editados.size} pórtico(s). ¿Continuar?`)) return;
       set({
-        gruposPisos, gruposEjes, disenos: quedan(s.disenos), resumen: quedan(s.resumen), ediciones: quedan(s.ediciones), edicionesEstribos: quedan(s.edicionesEstribos),
+        config, gruposPisos, gruposEjes, disenos: quedan(s.disenos), resumen: quedan(s.resumen), ediciones: quedan(s.ediciones), edicionesEstribos: quedan(s.edicionesEstribos),
         montajeApagado: quedan(s.montajeApagado), armadoFijo: quedan(s.armadoFijo), lapizPrevio: quedan(s.lapizPrevio), lapizFuturo: quedan(s.lapizFuturo), historial: quedan(s.historial), modal: null,
         mensaje: grupos.length ? `${grupos.length} grupos típicos: ${grupos.reduce((a, g) => a + g.length, 0)} pórticos se diseñan con la envolvente de su grupo.` : "Sin pisos ni ejes típicos: cada pórtico se diseña aparte.",
       });
@@ -1529,12 +1580,12 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       const offsetsApoyos = { ...s.offsetsApoyos };
       ids.forEach((k) => {
         const o = offsetsApoyos[k] ?? { dx: 0, dy: 0 };
-        offsetsApoyos[k] = { dx: o.dx + dx, dy: o.dy + dy };
+        offsetsApoyos[k] = { dx: Math.round((o.dx + dx) * 1e6) / 1e6, dy: Math.round((o.dy + dy) * 1e6) / 1e6 };   // sin residuos: 0 es su sitio
       });
       const n = offsetsApoyos[id];
       return {
         offsetsApoyos,
-        mensaje: `${col.label} desplazada (Δx = ${n.dx.toFixed(2)} m, Δy = ${n.dy.toFixed(2)} m) ${todos ? `en todos los niveles (${ids.length})` : "solo en este nivel"}` +
+        mensaje: `${col.label} desplazada (Δx = ${n.dx.toFixed(3)} m, Δy = ${n.dy.toFixed(3)} m) ${todos ? `en todos los niveles (${ids.length})` : "solo en este nivel"}` +
           `${detalle ? `, alineada: ${detalle}` : ""}. Es para planos y vistas, no cambia el diseño. Para restablecerla: Editar > Restablecer columnas movidas.`,
       };
     }),
@@ -1556,7 +1607,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
     },
 
     disenarFaltantes: async () => {
-      const { edificio, config, gruposPisos, gruposEjes } = get();
+      const { edificio, edificioOriginal, config, gruposPisos, gruposEjes } = get();
       if (!edificio) return;
       if (get().modo === "navegador" && edificio.fuente === "etabs") {
         set({ mensaje: "Diseñar todas las vigas de ETABS requiere la app de escritorio (motor Python)." });
@@ -1564,6 +1615,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       }
       const faltan = edificio.vigas.filter((v) => !get().disenos[v.id_viga]);
       if (!faltan.length) return;
+      enCurso += 1;
       set({ ocupado: true, error: null });
       const total = edificio.vigas.length;
       try {
@@ -1575,16 +1627,19 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
           // El armado fijado con el lápiz manda, igual que al abrir la viga (el del pórtico o el de su grupo típico)
           const fijo = get().armadoFijo[v.id_viga] ?? ids.map((k) => get().armadoFijo[k]).find(Boolean);
           const pl = ids.length > 1 ? await backend.disenarGrupo(ids, config, fijo, sis) : await backend.disenarViga(v.id_viga, config, fijo, sis);
+          if (get().edificioOriginal !== edificioOriginal) return;   // se abrió otro modelo: lo del anterior no se guarda en este
           const nuevos: Record<string, PayloadDiseno> = {};
           (pl.grupo ?? [v.id_viga]).forEach((k) => { nuevos[k] = pl; });
           set((s) => ({ disenos: { ...s.disenos, ...nuevos } }));
         }
         set({ mensaje: `Todas las vigas diseñadas: ${total} pórticos.` });
       } catch (e) {
+        if (get().edificioOriginal !== edificioOriginal) return;
         const msg = e instanceof Error ? e.message : String(e);
         set({ error: msg, mensaje: `Error: ${msg}` });
       } finally {
-        set({ ocupado: false });
+        enCurso = Math.max(0, enCurso - 1);
+        set({ ocupado: enCurso > 0 });
       }
     },
 

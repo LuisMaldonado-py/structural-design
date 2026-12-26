@@ -162,6 +162,9 @@ class SeccionFrameModelo(_Serializable):
     recubrimiento_col: Optional[float] = None
     perfil_local: List[Vec] = field(default_factory=list)
     perfil_hueco: List[Vec] = field(default_factory=list)
+    # T y L («Mirror about 2 / 3»): sin espejo, el ala de la T queda hacia +2 y la esquina de la L en (−2, +3)
+    espejo2: bool = False
+    espejo3: bool = False
 
 
 @dataclass

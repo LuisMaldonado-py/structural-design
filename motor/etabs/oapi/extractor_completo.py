@@ -426,12 +426,26 @@ class ExtractorEtabsCompleto:
 
         return materiales
 
+    def _nombres_secciones_frame(self) -> List[str]:
+        """Las secciones de la lista de ETABS y las asignadas a barras que no estén en ella (en algún modelo con secciones
+        importadas la lista llega vacía)."""
+        nombres: List[str] = []
+        try:
+            pf = self.m.PropFrame.GetNameList(0, [])
+            nombres = [str(n) for n in pf[1]] if pf[0] > 0 else []
+        except Exception as e:
+            self.advertencias.append(f"Error leyendo la lista de secciones: {e}")
+        try:
+            asignadas = self.m.FrameObj.GetAllFrames(0, [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [])[2]
+            nombres += [str(n) for n in asignadas if n and str(n).upper() != "NONE"]
+        except Exception:
+            pass          # sin barras legibles: lo avisa _extraer_barras
+        return list(dict.fromkeys(nombres))
+
     def _extraer_secciones_frame(self) -> List[SeccionFrameModelo]:
         secciones: List[SeccionFrameModelo] = []
         try:
-            pf = self.m.PropFrame.GetNameList(0, [])
-            nombres = list(pf[1]) if pf[0] > 0 else []
-            for n in nombres:
+            for n in self._nombres_secciones_frame():
                 tipo_oapi = 0
                 try:
                     tipo_oapi = self.m.PropFrame.GetTypeOAPI(n, 0)[0]
@@ -442,6 +456,8 @@ class ExtractorEtabsCompleto:
                 t2 = 0.0
                 mat_name = ""
                 forma = "general"
+                tf = tw = 0.0
+                espejo2 = espejo3 = False
 
                 # 8: Rectangular
                 if tipo_oapi == 8:
@@ -463,8 +479,25 @@ class ExtractorEtabsCompleto:
                         t2 = t3
                     except Exception:
                         pass
+                # 28 y 35: L y T de concreto. Sus medidas y espejos; el espesor del alma llega en el ala y en la punta
+                elif tipo_oapi in (28, 35):
+                    forma = "L" if tipo_oapi == 28 else "T"
+                    try:
+                        if forma == "L":
+                            r = self.m.PropFrame.GetConcreteL(n, "", "", 0.0, 0.0, 0.0, 0.0, 0.0, False, False, 0, "", "")
+                            espejo2, espejo3 = bool(r[7]), bool(r[8])
+                        else:
+                            r = self.m.PropFrame.GetConcreteTee(n, "", "", 0.0, 0.0, 0.0, 0.0, 0.0, False, 0, "", "")
+                            espejo3 = bool(r[7])
+                        mat_name = str(r[1])
+                        t3, t2, tf = (round(float(v), 4) for v in r[2:5])
+                        tw = round((float(r[5]) + float(r[6])) / 2, 4)
+                        if abs(float(r[5]) - float(r[6])) > 1e-3:
+                            self.advertencias.append(f"Sección «{n}»: alma de espesor variable; se usa el promedio, {tw * 100:g} cm.")
+                    except Exception:
+                        pass
                 else:
-                    # Otros tipos (I, T, etc.)
+                    # Otros tipos (I, Section Designer, etc.)
                     try:
                         mat_name = str(self.m.PropFrame.GetMaterial(n, "")[0])
                     except Exception:
@@ -557,6 +590,10 @@ class ExtractorEtabsCompleto:
                     material=mat_name,
                     t3=t3,
                     t2=t2,
+                    tf=tf,
+                    tw=tw,
+                    espejo2=espejo2,
+                    espejo3=espejo3,
                     area=area,
                     I33=i33,
                     I22=i22,
@@ -810,20 +847,30 @@ class ExtractorEtabsCompleto:
                 e3 = [0.0, -1.0, 0.0] if tipo == "viga" else [1.0, 0.0, 0.0]
 
                 try:
-                    # ETABS entrega los ejes locales 1, 2 y 3 como filas de la matriz (en un modelo guardado se ve:
-                    # columna vertical con e1 = Z y viga en X con e2 = +Z y e3 = 1×2 = -Y). Antes se leían por columnas.
+                    # Matriz de local a global, por filas: los ejes locales 1, 2 y 3 son sus columnas (medido en ETABS 20:
+                    # así e1 va de I a J).
                     tm_res = self.m.FrameObj.GetTransformationMatrix(nom, [], True)
                     if tm_res and tm_res[0] and len(tm_res[0]) == 9:
                         mat = [float(v) for v in tm_res[0]]
-                        e1 = [mat[0], mat[1], mat[2]]
-                        e2 = [mat[3], mat[4], mat[5]]
-                        e3 = [mat[6], mat[7], mat[8]]
+                        e1, e2, e3 = mat[0::3], mat[1::3], mat[2::3]
                 except Exception:
                     pass
 
                 # Offsets de extremos
                 off_i = [float(fr[13][i]), float(fr[15][i]), float(fr[17][i])]
                 off_j = [float(fr[14][i]), float(fr[16][i]), float(fr[18][i])]
+
+                # GetAllFrames no dice si los desplazamientos están en ejes locales ni el «Mirror about local 2» (que solo
+                # importa en los puntos laterales y en una L): se consulta solo en esas barras
+                espejo = False
+                if any(off_i) or any(off_j) or cardinals[i] in (1, 3, 4, 6, 7, 9) or (sec_obj is not None and sec_obj.forma == "L"):
+                    try:
+                        ins = self.m.FrameObj.GetInsertionPoint(nom, 0, False, False, [], [], "")
+                        espejo = bool(ins[1])
+                        if str(ins[5]).lower() == "local":
+                            off_i, off_j = ([sum(float(d[j]) * (e1, e2, e3)[j][k] for j in range(3)) for k in range(3)] for d in ins[3:5])
+                    except Exception as e:
+                        self.advertencias.append(f"Barra {nom}: no se pudo leer su punto de inserción ({e}).")
 
                 # Zonas rígidas
                 zr = ZonaRigida()
@@ -863,6 +910,7 @@ class ExtractorEtabsCompleto:
                     longitud=round(longitud, 4),
                     angulo=round(angles[i], 2),
                     cardinal=cardinals[i],
+                    espejo2=espejo,
                     offset_i=[round(v, 4) for v in off_i],
                     offset_j=[round(v, 4) for v in off_j],
                     e1=[round(v, 4) for v in e1],

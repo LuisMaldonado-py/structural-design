@@ -19,7 +19,7 @@ class CalculadorCortesTeoricos:
         self.mat = materiales
         self.sec = seccion
         self.L_n = float(L_n)
-        self.norma_e060 = norma_e060     # "2009" (vigente, DS 010-2009) o "2019" (proyecto de actualización)
+        self.norma_e060 = norma_e060     # "2009" (vigente, DS 010-2009) o "2019" (E.060 (2026), sin terminar)
 
     def calcular_ld(self, db_cm: float, es_superior: bool = False) -> float:
         """Longitud de desarrollo a tracción (cm). Igual que ``calcular_ld_e060`` (E.060 12.2.2, Tabla 12.1)."""
@@ -169,7 +169,7 @@ class CalculadorCortesTeoricos:
         Longitud de desarrollo recta en tracción (cm), E.060-2009 12.2.2, Tabla 12.1 en kgf/cm² (Anexo II):
             ld = ψt·ψe·λ·fy·db / (C·√f'c),  C = 8.2 (db ≤ 3/4") ó 6.6 (db > 3/4");  ld ≥ 30 cm (12.2.1)
         (en el SI de la norma: 2.6·√f'c y 2.1·√f'c). ψt = 1.3 para barras superiores (Tabla 12.2).
-        Con el proyecto 2019 se conservan las constantes del ACI 318 (6.6 y 5.3), más conservadoras.
+        Con la E.060 (2026) se conservan las constantes del ACI 318 (6.6 y 5.3), más conservadoras.
         No se reduce por As requerido/As colocado: no aplica a elementos con responsabilidad sísmica (12.2.5).
         """
         if db_cm <= 0.0:
@@ -188,7 +188,7 @@ class CalculadorCortesTeoricos:
         Longitud de desarrollo de gancho estándar a 90° en tracción (cm), E.060-2009 12.5.2 en kgf/cm²:
             ldg = 0.075·ψe·λ·fy·db / √f'c  ≥ 8·db y 15 cm (12.5.1)
         En los nudos sismorresistentes la E.060-2009 21.7.5.1 remite a este mismo 12.5 (no usa fy·db/(17.2·√f'c),
-        que es del ACI 318 y se conserva solo con el proyecto 2019). ``factor`` = 0.7 de 12.5.3(a) si el recubrimiento
+        que es del ACI 318 y se conserva solo con la E.060 (2026)). ``factor`` = 0.7 de 12.5.3(a) si el recubrimiento
         lateral es ≥ 65 mm (lo decide el detallador); el 0.8 por estribos no se aplica.
         """
         if db_cm <= 0.0:

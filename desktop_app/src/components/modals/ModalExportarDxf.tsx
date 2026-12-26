@@ -236,10 +236,12 @@ export function ModalExportarDxf() {
       await (destino === "autocad" ? enviarAutocad(estilos, av) : b.guardarDxf(estilos, av));
       return;
     }
+    const sigue = () => useBeamStore.getState().edificioOriginal === b.edificioOriginal;      // false: se abrió otro modelo
     // Todas las columnas: las que no tienen diseño se diseñan antes de dibujar el cuadro
     if (alcance === "todas") {
       b.setMensaje("Diseñando las columnas sin diseño antes de dibujar el cuadro…");
       await disenarColumnas();
+      if (!sigue()) return;
     }
     const nivel = (() => {
       const c = useColumnStore.getState();
@@ -251,6 +253,7 @@ export function ModalExportarDxf() {
       try {
         await useColumnStore.getState().calcularPendientes();
       } catch (err) {
+        if (!sigue()) return;
         b.setMensaje(`No se dibujó: no se pudieron recalcular las columnas editadas (${err instanceof Error ? err.message : String(err)}).`);
         return;
       }
@@ -261,9 +264,11 @@ export function ModalExportarDxf() {
     if (!ids.length) { b.setMensaje(alcance === "seccion" ? "Diseñe la columna activa antes de dibujarla." : "No hay columnas diseñadas para dibujar."); return; }
     // Tras abrir un proyecto el motor no tiene sus diseños: los niveles que faltan se diseñan antes (como «todas»)
     const faltan = await backend.columnasSinDiseno(ids);
+    if (!sigue()) return;
     if (faltan.length) {
       b.setMensaje("Diseñando las columnas sin diseño en esta sesión antes de dibujar el cuadro…");
       for (const nv of new Set(faltan.map((i) => cs.resumen[i]?.nivel).filter(Boolean))) await useColumnStore.getState().disenarTodas(nv);
+      if (!sigue()) return;
     }
     if (destino === "autocad") {
       b.setMensaje(`Dibujando ${ids.length} columna(s) de ${nivel} en AutoCAD: haga clic en el punto de inserción…`);

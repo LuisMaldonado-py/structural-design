@@ -2,10 +2,10 @@
 // (tabiquería como carga lineal o repartida equivalente, piso terminado y carga viva por uso, E.020).
 
 import { Plus, Trash2 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useBeamStore } from "../../store/useBeamStore";
-import { tipicosEtabs } from "../../lib/planoLosa";
-import { nivelLosas, useLosaStore, type GrupoTipicoLosa } from "../../store/useLosaStore";
+import { mismaPlanta, tipicosEtabs } from "../../lib/pisosEtabs";
+import { nivelLosas, nivelPatronLosas, useLosaStore, type GrupoTipicoLosa } from "../../store/useLosaStore";
 import { pesoSeccion, type ConfiguracionLosas, type SeccionLosa } from "../../types/losaDTO";
 import { leerNumero } from "../../lib/geometria";
 import { CampoNumero } from "../ui/CampoNumero";
@@ -167,10 +167,10 @@ const USOS: [string, number][] = [["Vivienda", 0.20], ["Oficinas", 0.25], ["Aula
 /** Calculadora de metrado: el tabique como carga lineal (e·h·γ) o repartida equivalente, piso terminado y carga viva. */
 export function ModalMetradoLosas() {
   const cerrar = useBeamStore((s) => s.cerrarModal);
-  const nivel = useBeamStore((s) => s.nivel);
+  const nivelVista = useBeamStore((s) => s.nivel);
   const setMensaje = useBeamStore((s) => s.setMensaje);
   const st = useLosaStore();
-  const modelo = nivelLosas(st, nivel);
+  const nivel = nivelPatronLosas(nivelVista, st), modelo = nivelLosas(st, nivel);
   const [tipo, id] = (st.seleccion ?? ":").split(":");
   const pano = tipo === "pano" ? modelo.panos.find((p) => p.id === id) ?? null : null;
   const tabique = tipo === "carga" ? modelo.cargasLineales.find((c) => c.id === id) ?? null : null;
@@ -229,28 +229,33 @@ export function ModalMetradoLosas() {
 }
 
 // ------------------------------------------------------------------------------------------------ pisos típicos
-/** Pisos típicos de losas: a qué grupo va cada nivel y cuál es su piso patrón (el que se diseña y va al plano por todo el
- *  grupo, con el título «TECHO 1° AL 4° PISO»). Se pueden copiar los pisos similares definidos en ETABS. */
+/** Pisos típicos de losas: a qué grupo va cada nivel y cuál es su piso maestro (el que se diseña y va al plano por todo el
+ *  grupo, con el título «TECHO 1° AL 4° PISO»). Un piso con otra planta que la del maestro no entra a su grupo. */
 export function ModalPisosTipicosLosas() {
   const cerrar = useBeamStore((s) => s.cerrarModal);
-  const ed = useBeamStore((s) => s.edificio);
+  const ed = useBeamStore((s) => s.edificioOriginal);
   const st = useLosaStore();
   const niveles = [...(ed?.niveles ?? [])].sort((a, b) => b.z - a.z).map((n) => n.nombre);     // de arriba abajo, como ETABS
   const desde = (t: GrupoTipicoLosa[]) => ({
     grupo: Object.fromEntries(t.flatMap((g, k) => g.niveles.map((n) => [n, k + 1]))) as Record<string, number>,
     patron: Object.fromEntries(t.map((g, k) => [k + 1, g.patron])) as Record<number, string>,
   });
-  const etabs = ed ? tipicosEtabs(ed) : [];
-  // Sin pisos típicos definidos, se propone lo de ETABS (se aplica solo al aceptar)
-  const [a, setA] = useState(() => desde(st.tipicos.length ? st.tipicos : etabs));
+  const misma = (n: string, maestro: string | undefined) => !maestro || !ed || mismaPlanta(ed, maestro, n);
+  const etabs = useMemo(() => (ed ? tipicosEtabs(ed).map((g) => ({ ...g, niveles: g.niveles.filter((n) => mismaPlanta(ed, g.patron, n)) })).filter((g) => g.niveles.length > 1) : []), [ed]);
+  // Sin pisos típicos definidos, se propone lo de ETABS, en gris (se aplica solo al aceptar)
+  const propuesta = useMemo(() => (st.tipicos.length ? null : desde(etabs)), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [a, setA] = useState(() => propuesta ?? desde(st.tipicos));
   const nGrupos = Math.max(4, ...Object.values(a.grupo));
+  /** Otro maestro: siguen en su grupo los pisos con su misma planta. */
+  const conMaestro = (grupo: Record<string, number>, g: number, n: string) => Object.fromEntries(Object.entries(grupo).filter(([x, k]) => k !== g || misma(x, n)));
   const asignar = (n: string, k: number) => {
-    const grupo = { ...a.grupo, [n]: k }, patron = { ...a.patron };
+    let grupo: Record<string, number> = { ...a.grupo, [n]: k };
+    const patron = { ...a.patron };
     if (!k) delete grupo[n];
-    // El patrón sigue siendo del grupo; si no tiene, el primero de abajo
+    // El maestro sigue siendo del grupo; si no tiene, el primero de abajo
     for (let g = 1; g <= nGrupos; g++) {
       const miembros = niveles.filter((x) => grupo[x] === g);
-      if (!miembros.includes(patron[g])) { if (miembros.length) patron[g] = miembros[miembros.length - 1]; else delete patron[g]; }
+      if (!miembros.includes(patron[g])) { if (miembros.length) { patron[g] = miembros[miembros.length - 1]; grupo = conMaestro(grupo, g, patron[g]); } else delete patron[g]; }
     }
     setA({ grupo, patron });
   };
@@ -265,7 +270,7 @@ export function ModalPisosTipicosLosas() {
                     <button type="button" className="sb-btn sb-btn-primary w-[80px]" onClick={() => { st.setTipicos(resultado()); cerrar(); }}>Aplicar</button>
                     <button type="button" className="sb-btn w-[76px]" onClick={cerrar}>Cancelar</button></>}>
       <table className="mx-4 my-3 w-[calc(100%-2rem)] text-[11px]">
-        <thead><tr className="border-b border-[var(--sb-border)] text-left text-[var(--sb-text-dim)]"><th className="py-1 font-normal">Nivel</th><th className="font-normal">Piso típico</th><th className="text-center font-normal">Patrón</th></tr></thead>
+        <thead><tr className="border-b border-[var(--sb-border)] text-left text-[var(--sb-text-dim)]"><th className="py-1 font-normal">Nivel</th><th className="font-normal">Piso típico</th><th className="text-center font-normal">Maestro</th></tr></thead>
         <tbody>
           {niveles.map((n) => {
             const g = a.grupo[n] ?? 0;
@@ -273,13 +278,16 @@ export function ModalPisosTipicosLosas() {
               <tr key={n} className="border-b border-[var(--sb-border)]">
                 <td className="py-[3px]">{n}</td>
                 <td>
-                  <select className="sb-input h-[19px] text-[10.5px]" value={g} onChange={(e) => asignar(n, Number(e.target.value))}>
+                  <select className={`sb-input h-[19px] text-[10.5px]${a === propuesta ? " !text-[var(--sb-text-dim)]" : ""}`} value={g} onChange={(e) => asignar(n, Number(e.target.value))}>
                     <option value={0}>—</option>
-                    {Array.from({ length: nGrupos }, (_, i) => <option key={i} value={i + 1}>Típico {i + 1}</option>)}
+                    {Array.from({ length: nGrupos }, (_, i) => {
+                      const otra = g !== i + 1 && !misma(n, a.patron[i + 1]);
+                      return <option key={i} value={i + 1} disabled={otra} title={otra ? "Planta distinta" : undefined}>Típico {i + 1}</option>;
+                    })}
                   </select>
                 </td>
                 <td className="text-center">
-                  {g > 0 && <input type="radio" className="sb-check" name={`patron${g}`} checked={a.patron[g] === n} onChange={() => setA({ ...a, patron: { ...a.patron, [g]: n } })} />}
+                  {g > 0 && <input type="radio" className="sb-check" name={`patron${g}`} checked={a.patron[g] === n} onChange={() => setA({ grupo: conMaestro(a.grupo, g, n), patron: { ...a.patron, [g]: n } })} />}
                 </td>
               </tr>
             );

@@ -60,9 +60,10 @@ function fallasEditadas(p: PayloadDiseno, rec: Recalculo, c: ContextoEdicion): F
     noCumple.filter((f) => !f[0].startsWith("s ≤ ") || f === manda).forEach((f) => {
       out.push({ tramoIdx: bl.k, apoyoIdx: null, ...conId(explicarFalla(`Tramo ${bl.k + 1}`, f[0], f[4], f[3], `E.060 ${f[1]}`), bl.k, null) });
     });
-    const vu = Math.max(bl.corte.vuDer, bl.corte.vuIzq);
-    if (bl.corte.phiVn < vu - 1e-3) {
-      out.push({ tramoIdx: bl.k, apoyoIdx: null, ...conId(fallaCortante(bl.k + 1, bl.corte.phiVn, vu, bl.corte.vuDer >= bl.corte.vuIzq ? "der" : "izq", sistemaTramo(p.tramos_render[bl.k], c.sistema)), bl.k, null) });
+    // En gravedad ya lo dice la fila «ϕVn ≥ Vu en todo el tramo»; sin estribos cerrados, solo ella (desde el primer estribo)
+    const peor = bl.corte.reduce((m, q) => (q.vu - q.phiVn > m.vu - m.phiVn ? q : m));
+    if (!bl.conf.sinConf && peor.phiVn < peor.vu - 1e-3 && !noCumple.some((f) => f[0] === "ϕVn ≥ Vu en todo el tramo")) {
+      out.push({ tramoIdx: bl.k, apoyoIdx: null, ...conId(fallaCortante(bl.k + 1, peor.phiVn, peor.vu, peor.lado, sistemaTramo(p.tramos_render[bl.k], c.sistema)), bl.k, null) });
     }
   });
   verificarCapas(p, rec.barras, c.edB).forEach((v) => out.push(fallaDe(p, v)));

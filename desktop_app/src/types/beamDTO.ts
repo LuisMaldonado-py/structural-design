@@ -10,12 +10,12 @@ export interface ConfiguracionArmado {
   sistema_estructural: SistemaEstructural;
   /** Versión de la E.060 con la que se diseña. */
   norma_e060: "2009" | "2019";
-  /** Criterios del ACI 318 adoptados: 14.06/fy, Mpr con 1.25 fy y s = mín(16 db, 48 de, b). */
+  /** Criterios del ACI 318 adoptados: 14/fy y s = mín(16 db, 48 de, b). */
   criterios_aci: boolean;
   /** E.060 10.5.3 (4/3·As requerido) también en vigas sísmicas; por defecto activada. Sin ella, solo en vigas por gravedad. */
   regla_4_3?: boolean;
-  /** ACI 318 18.6.5.2: Vc = 0 en la zona de confinamiento de pórticos si el cortante sísmico es ≥ 50 % de Vu. */
-  vc_cero_confinamiento?: boolean;
+  /** Mpr de pórticos con fs = 1.25·fy y ϕ = 1; sin ella, 1.25·Mn (E.060 21.5.4.1). */
+  mpr_por_fy?: boolean;
   /** E.060 12.5.3(a): ldg × 0.7 en el gancho del nudo si el recubrimiento lateral es ≥ 6.5 cm. */
   factor_07_gancho?: boolean;
   diametros_corridas: string[];
@@ -207,6 +207,8 @@ export interface InfoModelo {
   advertencias?: string[];
   /** f'c que no se pudieron leer de ETABS y se reemplazaron por 210 kgf/cm². */
   avisos_materiales?: string[];
+  /** Columnas importadas en .40x.40 porque su sección no trae medidas (Section Designer y otras formas), una línea por sección. */
+  columnas_sin_medidas?: string[];
   modelos_auxiliares?: ModelosAuxiliaresInfo | null;
 }
 
@@ -341,6 +343,8 @@ export interface CurvaTramo {
   Tu_max?: number[];
   Tu_min?: number[];
   phiVn: number[];
+  /** Solo con los estribos del tramo editados: separación (cm) en cada punto, con las abscisas del análisis. */
+  s_estribos?: number[];
   Ve_izq: number;
   Ve_der: number;
   Vu_diseno: number;
@@ -444,6 +448,7 @@ export interface EstriboRender {
   /** Editados: distribución contada solo desde la cara izquierda (voladizos) y cantidad fija del resto (0: «rto»). */
   solo_izquierda?: boolean;
   n_resto?: number;
+  editado?: boolean;
 }
 
 export interface Varilla {

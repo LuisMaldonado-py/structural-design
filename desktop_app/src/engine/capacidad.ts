@@ -91,7 +91,7 @@ export function peralteEfectivo(cfg: ConfiguracionArmado, s: SeccionTramo, dbLon
 
 /**
  * Longitud de desarrollo recta en tracción (cm), como CalculadorCortesTeoricos.calcular_ld_e060: E.060-2009 Tabla 12.1 en
- * kgf/cm² (Anexo II), C = 8.2 (db ≤ 3/4") ó 6.6 (db > 3/4"); con el proyecto 2019, las del ACI 318 (6.6 y 5.3). ld ≥ 30 cm.
+ * kgf/cm² (Anexo II), C = 8.2 (db ≤ 3/4") ó 6.6 (db > 3/4"); con la E.060 (2026), las del ACI 318 (6.6 y 5.3). ld ≥ 30 cm.
  */
 export function ldE060(db: number, esSuperior: boolean, fc: number, fy: number, norma: "2009" | "2019" = "2009"): number {
   if (db <= 0) return 0;
@@ -132,8 +132,8 @@ export const pataGancho90 = (dbCm: number): number => ((12 + (dbCm <= 2.54 + 1e-
 export const ganchoDe = (cfg: ConfiguracionArmado, cara: Cara, db: number): number =>
   cfg.pata_gancho_fija ? cfg.pata_gancho_fija : Number((Math.ceil(Math.max(cara === "sup" ? cfg.h_gancho_sup : cfg.h_gancho_inf, pataGancho90(db)) / 0.05 - 1e-6) * 0.05).toFixed(2));
 
-/** ldh (cm) del gancho a 90°: E.060 12.5 (0.075·fy·db/√f'c, ×0.7 de 12.5.3a) o fy·db/(17.2·√f'c) del ACI con el proyecto 2019. */
-/** `sismico`: en una viga de apoyo (tramo de gravedad) no rige la expresión sísmica del proyecto 2019. */
+/** ldh (cm) del gancho a 90°: E.060 12.5 (0.075·fy·db/√f'c, ×0.7 de 12.5.3a) o fy·db/(17.2·√f'c) del ACI con la E.060 (2026). */
+/** `sismico`: en una viga de apoyo (tramo de gravedad) no rige la expresión sísmica de la E.060 (2026). */
 const ldhE060 = (db: number, s: SeccionTramo, f07: number, sismico = true): number =>
   Math.max(15, 8 * db, sismico && s.norma === "2019" ? (s.fy * db) / (17.2 * Math.sqrt(s.fc)) : (f07 * 0.075 * s.fy * db) / Math.sqrt(s.fc));
 
@@ -514,12 +514,22 @@ export const sufijoEstribos = (er: Pick<EstriboRender, "solo_izquierda">): strin
 export const finConfinamiento = (er: EstriboRender): number =>
   (er.n_confinados > 0 ? Math.max(er.Lo || 0, er.s1 + er.n_confinados * er.So) : 0);
 
-/** Separación de los estribos (m) a una distancia de la cara: So, la de transición o el resto. */
+/** Separación de los estribos (m) a una distancia de la cara: So, la de transición o el resto. Motor: json_exporter. */
 export function separacionEstribo(er: EstriboRender, dCara: number): number {
-  const fin = finConfinamiento(er);
-  if (dCara <= fin + 1e-4) return er.n_confinados > 0 ? er.So : er.Snc;
+  if (er.n_confinados > 0 && dCara <= finConfinamiento(er) + 1e-4) return er.So;
   const finTrans = (er.n_confinados > 0 ? er.s1 + er.n_confinados * er.So : er.s1) + (er.n_transicion ?? 0) * (er.S_transicion ?? 0);
   return er.n_transicion && er.S_transicion && dCara <= finTrans + 1e-4 ? er.S_transicion : er.Snc;
+}
+
+/** Separación (m) de los estribos en x: la de su zona y, en los editados, no menos que el hueco que de verdad queda entre
+ *  los colocados (primer estribo lejos de la cara, resto con cantidad fija, distribución desde un solo lado). Con las
+ *  abscisas del análisis: en el dibujo la diferencia de luz va al centro (dibujoFisico). */
+export function separacionEn(er: EstriboRender, x: number, xIni: number, xFin: number): number {
+  const izq = x - xIni, der = xFin - x, s = separacionEstribo(er, er.solo_izquierda ? izq : Math.min(izq, der));
+  if (!er.editado) return s;
+  const xs = [xIni, ...er.x_estribos, xFin], k = xs.findIndex((q) => (izq <= der ? q >= x - 1e-3 : q > x + 1e-3));
+  const i = k < 0 ? xs.length - 1 : Math.max(1, k);
+  return Math.max(s, Math.round((xs[i] - xs[i - 1]) * 1000) / 1000);
 }
 
 /** Mitad izquierda de los estribos (distancias a la cara, m) sin un hueco central más chico que el espacio vecino: el par
@@ -555,6 +565,17 @@ export function aplicarEdicionEstribo(
     } else {
       while (x + Snc <= xFin - Math.min(0.03, s1 * 0.6)) { x += Snc; xs.push(x); }
     }
+  } else if (!(e.n_resto > 0)) {
+    // «rto»: el reparto del motor (DisenoCortante.posiciones_estribos): el hueco central en espacios iguales ≤ Snc
+    const L = xFin - xIni, pasos = [[e.n1, s1], [e.n_confinados, So], [nT, sT]].flatMap(([n, s]) => Array.from({ length: Math.max(0, Math.ceil(n)) }, () => s));
+    let x = 0;
+    const izq = suavizarCentro(pasos.map((s) => (x += s)).filter((q) => q <= L / 2 + 1e-9), L, Snc);
+    const xa = izq[izq.length - 1] ?? 0, hueco = L - 2 * xa, n = hueco > Snc + 1e-9 ? Math.ceil(hueco / Snc - 1e-9) : 1;
+    const centro = Array.from({ length: n - 1 }, (_, k) => xa + (hueco / n) * (k + 1));
+    [...izq, ...centro, ...izq.map((q) => L - q)].sort((a, b) => a - b).forEach((q) => {
+      const v = Number((xIni + q).toFixed(4));
+      if (q > 0.005 && q < L - 0.005 && (!xs.length || v - xs[xs.length - 1] > 1e-3)) xs.push(v);
+    });
   } else {
     const izq: number[] = [];
     const der: number[] = [];
@@ -575,13 +596,8 @@ export function aplicarEdicionEstribo(
     }
     const medio: number[] = [];
     if (xL < xR - Snc * 0.65) {
-      if (e.n_resto > 0) {
-        let xm = xL;
-        for (let i = 0; i < e.n_resto; i++) { xm += Snc; if (xm < xR - 0.02) medio.push(xm); }
-      } else {
-        let xm = xL + Snc;
-        while (xm < xR - Snc * 0.45) { medio.push(xm); xm += Snc; }
-      }
+      let xm = xL;
+      for (let i = 0; i < e.n_resto; i++) { xm += Snc; if (xm < xR - 0.02) medio.push(xm); }
     }
     const todos = [...izq, ...medio, ...der.reverse()].sort((a, b) => a - b);
     todos.forEach((v) => {
@@ -606,6 +622,7 @@ export function aplicarEdicionEstribo(
     rotulo_texto: textoDistribucionEstribo(e),
     solo_izquierda: e.solo_izquierda,
     n_resto: e.n_resto,
+    editado: true,
   };
 }
 
@@ -696,15 +713,13 @@ export function recalcularCapacidad(
 
     const phiSup: number[] = [];
     const phiInf: number[] = [];
-    const phiVn: number[] = [];
+    const phiVn: number[] = [], sEst: number[] = [];
 
     const Av = er ? er.n_ramas * areaBarra(er.diametro) : 0;
     const dCorte = detEst?.d_corte ?? peralteEfectivo(cfg, s, 1.588, 1);
-    const phiVc = er?.viga_chata && cfg.viga_chata_sin_vc_estribos
-      ? 0
-      : (detEst?.phi_Vc ?? (PHI_CORTANTE * 0.53 * Math.sqrt(s.fc) * s.b * dCorte) / 1000);
-    const vsMax = detEst?.Vs_max ?? (2.1 * Math.sqrt(s.fc) * s.b * dCorte) / 1000;
-    const loConf = er ? finConfinamiento(er) : 0;
+    const phiVc = detEst?.phi_Vc ?? (PHI_CORTANTE * 0.53 * Math.sqrt(s.fc) * s.b * dCorte) / 1000;
+    // Viga chata: solo el concreto (motor: json_exporter)
+    const vsMax = er?.viga_chata && cfg.viga_chata_sin_vc_estribos ? 0 : detEst?.Vs_max ?? (2.1 * Math.sqrt(s.fc) * s.b * dCorte) / 1000;
 
     // A' solo donde la sección lo exige (As > ρmáx·b·d), como el motor
     const rM = rhoMax(s.fc, s.fy, cfg.sistema_estructural as SistemaEstructural) * s.b;
@@ -727,22 +742,26 @@ export function recalcularCapacidad(
       phiInf.push(phiCara(x, "inf"));
 
       if (ee && er && tr) {
-        const enIzq = er.n_confinados > 0 && x - tr.x_inicio <= loConf + 1e-4;
-        const enDer = !ee.solo_izquierda && er.n_confinados > 0 && tr.x_fin - x <= loConf + 1e-4;
-        const dCara = ee.solo_izquierda ? x - tr.x_inicio : Math.min(x - tr.x_inicio, tr.x_fin - x);
-        const pasoCm = Math.max(2, separacionEstribo(er, dCara) * 100);
+        const pasoCm = Math.max(2, separacionEn(er, x, tr.x_inicio, tr.x_fin) * 100);
         const vs = Math.min(vsMax, (Av * s.fy * dCorte) / pasoCm / 1000);
-        phiVn.push(((enIzq || enDer) && detEst?.Vc_conf === 0 ? 0 : phiVc) + PHI_CORTANTE * vs);
+        sEst.push(pasoCm);
+        phiVn.push(phiVc + PHI_CORTANTE * vs);
       } else {
         phiVn.push(c.phiVn[idx]);
       }
     });
 
-    const phiMin = Math.min(...phiVn);
-    const vuDis = detEst?.Vu_diseno ?? c.Vu_diseno ?? Math.max(...c.Vu.map(Math.abs));
-    if (vuDis > 1e-3) dcCorte = Math.max(dcCorte, phiMin > 1e-6 ? vuDis / phiMin : 99);
+    // Por zona, como el motor (DetalladorContinuo._verificar): So frente al Vu de la cara y, fuera de los estribos cerrados,
+    // su punto más exigido. En la viga chata, ϕVc en todo el tramo. Los estribos editados los revisa calcularBloquesTramo
+    if (!ee) {
+      const vuDis = detEst?.Vu_diseno ?? c.Vu_diseno ?? Math.max(...c.Vu.map(Math.abs));
+      const porZona = !detEst?.viga_chata && detEst?.Vu_resto !== undefined && detEst?.phiVn_resto !== undefined;
+      const zonas: [number, number][] = !porZona ? [[vuDis, Math.min(...phiVn)]]
+        : [[detEst.Vu_resto, detEst.phiVn_resto], ...(detEst.n_conf > 0 ? [[vuDis, Math.min(phiVn[0], phiVn[phiVn.length - 1])] as [number, number]] : [])];
+      zonas.forEach(([vu, phi]) => { if (vu > 1e-3) dcCorte = Math.max(dcCorte, phi > 1e-6 ? vu / phi : 99); });
+    }
 
-    return { ...c, phiMn_sup: phiSup, phiMn_inf: phiInf, phiVn };
+    return { ...c, phiMn_sup: phiSup, phiMn_inf: phiInf, phiVn, ...(sEst.length ? { s_estribos: sEst } : {}) };
   });
 
   const ratio = (mu: number, phi: number): number => {
@@ -790,7 +809,7 @@ export function verificarGanchos(p: PayloadDiseno, barras: BarraDespiece[]): Ver
     const recLat = ((a.ancho_b_cm ?? sx.b) - sx.b) / 2 + sx.rec_libre + sx.db_estribo;
     const f07 = sx.factor07 && recLat >= 6.5 - 1e-9 ? 0.7 : 1;
     barras.filter((b) => (inicio ? b.gancho_inicio : b.gancho_fin) > 0 && (inicio ? b.anclaje_inicio : b.anclaje_fin) === "gancho_90").forEach((b) => {
-      // E.060-2009 21.7.5.1 remite a 12.5: 0.075·fy·db/√f'c; fy·db/(17.2·√f'c) (ACI 318) solo con el proyecto 2019
+      // E.060-2009 21.7.5.1 remite a 12.5: 0.075·fy·db/√f'c; fy·db/(17.2·√f'c) (ACI 318) solo con la E.060 (2026)
       const ldhB = ldhE060(diamBarra(b.diametro), s, f07, a.tipo !== "viga") / 100;
       const dispB = inicio ? a.x_fin - b.x_inicio : b.x_fin - a.x_inicio;
       if (ldhB - dispB > ldh - disp) { ldh = ldhB; disp = dispB; }

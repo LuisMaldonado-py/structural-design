@@ -6,7 +6,7 @@
 // En metros, coordenadas globales; z hacia arriba, con la cara superior de la losa en la cota del nivel.
 import { diamBarra } from "../engine/aceros";
 import type { Edificio } from "../types/beamDTO";
-import type { ConfiguracionLosas, DetalleLosa, PanoLosa, ResultadoLosas, SeccionLosa } from "../types/losaDTO";
+import type { ConfiguracionLosas, DetalleLosa, PanoLosa, ResultadoFranja, ResultadoLosas, SeccionLosa } from "../types/losaDTO";
 import type { ModeloNivelLosas } from "../store/useLosaStore";
 import type { P3, Refuerzo3D } from "./armado3d";
 
@@ -20,19 +20,26 @@ export interface DatosLosas3D {
 
 type Losa = Edificio["losas"][number];
 const caja = (p: number[][]) => ({ x0: Math.min(...p.map((q) => q[0])), x1: Math.max(...p.map((q) => q[0])), y0: Math.min(...p.map((q) => q[1])), y1: Math.max(...p.map((q) => q[1])) });
-const rectangular = (p: number[][]) => p.length === 4 && new Set(p.map((q) => q[0].toFixed(3))).size === 2 && new Set(p.map((q) => q[1].toFixed(3))).size === 2;
 const dbM = (d: string) => (diamBarra(d.replace("Ø", "")) || diamBarra('3/8"')) / 100;
 
-/** Ejes de las viguetas entre dos bordes: a su separación y centradas en el paño. */
+/** Ejes de las viguetas entre dos bordes: a su separación y centradas en el paño. La mitad exacta se redondea al par, como
+ *  en el motor (`round` de Python). */
 export function ejesViguetas(t0: number, t1: number, sep: number): number[] {
-  const n = Math.max(1, Math.round((t1 - t0) / sep));
+  const q = (t1 - t0) / sep, n = Math.max(1, q % 1 === 0.5 ? 2 * Math.round(q / 2) : Math.round(q));
   const ini = (t0 + t1) / 2 - ((n - 1) * sep) / 2;
   return Array.from({ length: n }, (_, k) => ini + k * sep);
 }
 
-/** Rectángulo en planta de (s0, t0) a (s1, t1), con s a lo largo de las viguetas. */
-const rect = (enX: boolean, s0: number, s1: number, t0: number, t1: number): number[][] =>
-  (enX ? [[s0, t0], [s1, t0], [s1, t1], [s0, t1]] : [[t0, s0], [t1, s0], [t1, s1], [t0, s1]]);
+/** Tramos con losa de un paño sobre la recta paralela a X (`enX`) o a Y de coordenada t: uno si es rectangular; más, si la
+ *  recta cruza un ducto o un quiebre de su contorno. */
+export function tramosPano(p: number[][], enX: boolean, t: number): [number, number][] {
+  const [i, j] = enX ? [0, 1] : [1, 0];
+  const cruces = p.flatMap((a, k) => {
+    const b = p[(k + 1) % p.length];
+    return (a[j] > t) !== (b[j] > t) ? [a[i] + ((t - a[j]) * (b[i] - a[i])) / (b[j] - a[j])] : [];
+  }).sort((a, b) => a - b);
+  return cruces.flatMap((s, k): [number, number][] => (k % 2 ? [[cruces[k - 1], s]] : []));
+}
 
 /** Banda de una viga chata o de borde. */
 function huellaDetalle(q: DetalleLosa): number[][] {
@@ -40,21 +47,63 @@ function huellaDetalle(q: DetalleLosa): number[][] {
   return [[q.x1 - nx, q.y1 - ny], [q.x2 - nx, q.y2 - ny], [q.x2 + nx, q.y2 + ny], [q.x1 + nx, q.y1 + ny]];
 }
 
-/** Piezas de concreto de un paño: una sola si es maciza; viguetas y losa superior si es aligerada. `nervios(e)`: 2 en la
- *  vigueta de eje e que es doble (bajo un tabique paralelo). */
-function piezasPano(nivel: string, p: PanoLosa, sec: SeccionLosa, nervios: (enX: boolean, e: number, s0: number, s1: number) => number = () => 1): Losa[] {
-  if (sec.tipo !== "aligerada" || !rectangular(p.poligono)) return [{ nivel, poligono: p.poligono, espesor: sec.h, id: p.id }];
+/** Una franja y un tramo de losa coinciden a lo largo de las viguetas. */
+const enTramo = (f: ResultadoFranja) => ([a, b]: [number, number]) => f.s0 < b - 0.05 && a < f.s1 - 0.05;
+
+/** Ejes de las viguetas de un paño aligerado: los de las bandas de sus franjas, donde van el plano y el acero (un paño de
+ *  varias crujías lleva una por crujía); en lo que ninguna cubre, o donde se montan, repartidas en su ancho. */
+function ejesPano(franjas: ResultadoFranja[], p: PanoLosa, enX: boolean, [t0, t1]: [number, number], sep: number): number[] {
+  const suyas = franjas.filter((f) => f.tipo === "aligerada" && !f.carga && (f.direccion === "X") === enX && Math.abs((f.unidad || sep) - sep) < 1e-3
+    && ejesViguetas(f.banda[0], f.banda[1], f.unidad || sep).some((e) => tramosPano(p.poligono, enX, e).some(enTramo(f))));
+  const autos = suyas.filter((f) => f.automatica);
+  const zonas: { a: number; b: number; ejes: number[] }[] = [];
+  [...new Map((autos.length ? autos : suyas).map((f) => [f.banda.join("|"), f])).values()].sort((a, b) => a.banda[0] - b.banda[0]).forEach((f) => {
+    const u = zonas[zonas.length - 1], [a, b] = f.banda;
+    if (u && a < u.b - 1e-3) { u.b = Math.max(u.b, b); u.ejes = ejesViguetas(u.a, u.b, sep); }
+    else zonas.push({ a, b, ejes: ejesViguetas(a, b, f.unidad || sep) });
+  });
+  if (!zonas.length) return ejesViguetas(t0, t1, sep);
+  const libres = [t0, ...zonas.flatMap((z) => [z.a, z.b]), t1];
+  return [
+    ...zonas.flatMap((z) => z.ejes),
+    ...Array.from({ length: zonas.length + 1 }, (_, k) => [libres[2 * k], libres[2 * k + 1]]).filter(([a, b]) => b - a >= sep).flatMap(([a, b]) => ejesViguetas(a, b, sep)),
+  ].sort((a, b) => a - b);
+}
+
+/** Piezas de concreto de un paño: una sola si es maciza; viguetas y losa superior si es aligerada, hasta el borde de sus
+ *  ductos y quiebres. `nervios(e)`: 2 en la vigueta de eje e que es doble (bajo un tabique paralelo). */
+function piezasPano(nivel: string, p: PanoLosa, sec: SeccionLosa, nervios: (enX: boolean, e: number, tramos: [number, number][]) => number, franjas: ResultadoFranja[], panos: PanoLosa[]): Losa[] {
+  if (sec.tipo !== "aligerada") return [{ nivel, poligono: p.poligono, espesor: sec.h, id: p.id }];
   const c = caja(p.poligono), enX = p.direccion === "X";
   const [s0, s1, t0, t1] = enX ? [c.x0, c.x1, c.y0, c.y1] : [c.y0, c.y1, c.x0, c.x1];
-  const out: Losa[] = [];
+  const out: Losa[] = [], e = 1e-3, quiebres = [...new Set(p.poligono.map((q) => q[enX ? 1 : 0]))].sort((a, b) => a - b);
+  // Entre dos transversales, una pieza por tramo de losa, partida donde el contorno del paño quiebra
+  const piezas = (a: number, b: number, espesor: number, id: string) => {
+    const cortes = [a, ...quiebres.filter((t) => t > a + e && t < b - e), b];
+    let n = 0;
+    cortes.slice(1).forEach((tb, i) => {
+      const ta = cortes[i], ini = tramosPano(p.poligono, enX, ta + e), final = tramosPano(p.poligono, enX, tb - e);
+      const fin = final.length === ini.length ? final : ini;
+      ini.forEach(([a0, a1], k) => {
+        const [b0, b1] = fin[k];
+        out.push({ nivel, poligono: enX ? [[a0, ta], [a1, ta], [b1, tb], [b0, tb]] : [[ta, a0], [tb, b0], [tb, b1], [ta, a1]], espesor, id: n ? `${id}.${n + 1}` : id });
+        n += 1;
+      });
+    });
+  };
   let previo = t0;
-  ejesViguetas(t0, t1, sec.s).forEach((e, k) => {
-    const bw = nervios(enX, e, s0, s1) * sec.bw, a = Math.max(t0, e - bw / 2), b = Math.min(t1, e + bw / 2);
-    if (a - previo > 1e-3) out.push({ nivel, poligono: rect(enX, s0, s1, previo, a), espesor: sec.hf, id: `${p.id}-a${k}` });
-    out.push({ nivel, poligono: rect(enX, s0, s1, a, b), espesor: sec.h, id: `${p.id}-v${k + 1}` });
+  // La vigueta sobre el borde con otro paño, sin viga entre los dos, sale partida: cada paño lleva su parte
+  const enLosa = (eje: number) => (eje > t0 && eje < t1) || panos.some((q) => q !== p
+    && [-e, e].some((d) => tramosPano(q.poligono, enX, eje + d).some(([a, b]) => a < s1 - 0.05 && s0 < b - 0.05)));
+  ejesPano(franjas, p, enX, [t0, t1], sec.s).filter(enLosa).forEach((eje, k) => {
+    const bw = nervios(enX, eje, tramosPano(p.poligono, enX, Math.min(t1 - e, Math.max(t0 + e, eje)))) * sec.bw;
+    const a = Math.max(previo, eje - bw / 2), b = Math.min(t1, eje + bw / 2);
+    if (b - a < e) return;
+    if (a - previo > e) piezas(previo, a, sec.hf, `${p.id}-a${k}`);
+    piezas(a, b, sec.h, `${p.id}-v${k + 1}`);
     previo = b;
   });
-  if (t1 - previo > 1e-3) out.push({ nivel, poligono: rect(enX, s0, s1, previo, t1), espesor: sec.hf, id: `${p.id}-a` });
+  if (t1 - previo > e) piezas(previo, t1, sec.hf, `${p.id}-a`);
   return out;
 }
 
@@ -64,10 +113,10 @@ export function losasFisicas(ed: Edificio, d: DatosLosas3D): Losa[] {
   const out = ed.losas.filter((l) => !con(l.nivel) || (l.z?.length ?? 0) > 0);
   Object.entries(d.niveles).forEach(([nivel, m]) => {
     if (!ed.niveles.some((n) => n.nombre === nivel)) return;
-    const dobles = (d.resultados[nivel]?.franjas ?? []).filter((f) => (f.nervios ?? 1) > 1);
-    const nervios = (enX: boolean, e: number, s0: number, s1: number) =>
-      dobles.find((f) => (f.direccion === "X") === enX && Math.abs(f.c - e) < 0.05 && f.s0 < s1 && s0 < f.s1)?.nervios ?? 1;
-    m.panos.forEach((p) => out.push(...piezasPano(nivel, p, d.secciones.find((s) => s.nombre === p.seccion) ?? d.secciones[0], nervios)));
+    const franjas = d.resultados[nivel]?.franjas ?? [], dobles = franjas.filter((f) => (f.nervios ?? 1) > 1);
+    const nervios = (enX: boolean, e: number, tramos: [number, number][]) =>
+      dobles.find((f) => (f.direccion === "X") === enX && Math.abs(f.c - e) < 0.05 && tramos.some(enTramo(f)))?.nervios ?? 1;
+    m.panos.forEach((p) => out.push(...piezasPano(nivel, p, d.secciones.find((s) => s.nombre === p.seccion) ?? d.secciones[0], nervios, franjas, m.panos)));
     m.detalles.filter((q) => q.tipo !== "vigueta").forEach((q) => out.push({ nivel, poligono: huellaDetalle(q), espesor: q.h, id: q.id }));
   });
   return out;
@@ -136,13 +185,14 @@ export function refuerzoLosas(ed: Edificio, d: DatosLosas3D): Refuerzo3D[] {
     if (r && temp) {
       m.panos.forEach((p) => {
         const sec = seccion(p.seccion);
-        if (sec.tipo !== "aligerada" || !rectangular(p.poligono)) return;
+        if (sec.tipo !== "aligerada") return;
         const c = caja(p.poligono), enX = p.direccion === "X", z = zTop - sec.hf / 2;
-        const [s0, s1, t0, t1] = enX ? [c.x0, c.x1, c.y0, c.y1] : [c.y0, c.y1, c.x0, c.x1];
+        const [s0, s1] = enX ? [c.x0, c.x1] : [c.y0, c.y1];
         const sep = Number(temp[2]) || 0.25, n = Math.max(1, Math.floor((s1 - s0 - 0.1) / sep));
         for (let k = 0; k <= n; k++) {
           const s = (s0 + s1) / 2 - (n * sep) / 2 + k * sep;
-          barra(p.id, temp[1], enX ? [[s, t0 + 0.03, z], [s, t1 - 0.03, z]] : [[t0 + 0.03, s, z], [t1 - 0.03, s, z]]);
+          tramosPano(p.poligono, !enX, s).filter(([t0, t1]) => t1 - t0 > 0.10)
+            .forEach(([t0, t1]) => barra(p.id, temp[1], enX ? [[s, t0 + 0.03, z], [s, t1 - 0.03, z]] : [[t0 + 0.03, s, z], [t1 - 0.03, s, z]]));
         }
       });
     }

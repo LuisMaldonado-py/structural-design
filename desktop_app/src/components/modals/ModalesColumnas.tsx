@@ -112,19 +112,31 @@ export function ModalPisosColumnas() {
   const setMensaje = useBeamStore((s) => s.setMensaje);
   const ed = useBeamStore((s) => s.edificio);
   const cs = useColumnStore();
-  // Sin pisos típicos definidos, se proponen los de ETABS (se aplican solo al aceptar)
-  const etabs = ed ? gruposEtabs(ed) : {};
-  const [gp, setGp] = useState<Record<string, string>>(() => (Object.keys(cs.config.pisos_tipicos ?? {}).length ? cs.config.pisos_tipicos : etabs));
+  // Sin pisos típicos definidos, se proponen los de ETABS, en gris (se aplican solo al aceptar)
+  const etabs = useMemo(() => (ed ? gruposEtabs(ed) : {}), [ed]), propuesta = Object.keys(cs.config.pisos_tipicos ?? {}).length ? null : etabs;
+  const [gp, setGp] = useState<Record<string, string>>(propuesta ?? cs.config.pisos_tipicos);
   const niveles = useMemo(() => [...(ed?.niveles ?? [])].sort((a, b) => b.z - a.z), [ed]);
   const opciones = [INDEPENDIENTE, ...niveles.map((_, i) => `Típico ${i + 1}`)];
   const aceptar = async () => {
+    // Sin cambios: solo se cierra la ventana. Un piso que cambia de grupo lleva otro armado: lo editado en él ya no vale
+    const cambia = new Set(niveles.map((n) => n.nombre).filter((n) => (cs.config.pisos_tipicos?.[n] ?? "") !== (gp[n] ?? "")));
+    if (!cambia.size) { cerrar(); return; }
+    // Pisos de una edición, por su clave (grupo_armado del motor): una columna sola, o «etiqueta|Típico k|…»
+    const pisosDe = (g: string) => { const sola = ed?.columnas.find((c) => c.id === g)?.nivel, tipico = g.split("|")[1] ?? "";
+      return sola ? [sola] : niveles.map((n) => n.nombre).filter((n) => (cs.config.pisos_tipicos?.[n] ?? "") === tipico); };
+    const perdidas = Object.keys(cs.ediciones).filter((g) => Object.keys(cs.ediciones[g] ?? {}).length > 0 && !g.includes("|Marcado ") && pisosDe(g).some((n) => cambia.has(n)));
+    if (perdidas.length && !window.confirm(`Cambian los pisos típicos: se pierden las ediciones de ${perdidas.length} columna(s). ¿Continuar?`)) return;
     cerrar();
+    if (perdidas.length) useColumnStore.setState((s) => {
+      const quedan = <T,>(r: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(r).filter(([g]) => !perdidas.includes(g)));
+      return { ediciones: quedan(s.ediciones), historial: quedan(s.historial) };
+    });
     await cs.aplicarConfig({ ...cs.config, pisos_tipicos: gp });
     const n = new Set(Object.values(gp)).size;
     setMensaje(n ? `${n} grupos de pisos típicos: las columnas de igual etiqueta y sección comparten armado, con la envolvente de sus pisos.` : "Sin pisos típicos: cada columna se diseña en su piso.");
   };
   return (
-    <VentanaModal titulo="Pisos típicos de columnas" ancho={440} maximizable={false} minimizable={false} onCerrar={cerrar}
+    <VentanaModal titulo="Pisos típicos de columnas" ancho={510} maximizable={false} minimizable={false} onCerrar={cerrar}
                   pie={<>
                     <button type="button" className="sb-btn" disabled={!Object.keys(etabs).length} onClick={() => setGp(etabs)}
                             title={Object.keys(etabs).length ? "Pisos similares definidos en ETABS (Story Data)" : "El modelo no trae pisos similares de ETABS: reimpórtelo"}>Copiar de ETABS</button>
@@ -140,7 +152,7 @@ export function ModalPisosColumnas() {
           {niveles.map((n, i) => (
             <label key={n.nombre} className={`flex items-center gap-2 px-2 py-[4px] ${i % 2 ? "bg-[var(--sb-panel)]" : ""}`}>
               <span className="flex-1 font-semibold">{n.nombre}</span>
-              <select className="sb-input w-[120px]" value={gp[n.nombre] ?? INDEPENDIENTE} onChange={(e) => {
+              <select className={`sb-input w-[120px]${gp === propuesta ? " !text-[var(--sb-text-dim)]" : ""}`} value={gp[n.nombre] ?? INDEPENDIENTE} onChange={(e) => {
                 const r = { ...gp };
                 if (e.target.value === INDEPENDIENTE) delete r[n.nombre]; else r[n.nombre] = e.target.value;
                 setGp(r);

@@ -14,12 +14,12 @@ export function rhoMax(fc: number, fy: number, sistema: SistemaEstructural): num
 export const mcr = (fc: number, b: number, h: number): number => (2 * Math.sqrt(fc) * b * h * h) / 6 / 1e5;
 
 /**
- * As mínimo (cm²), como DisenoFlexion.As_min. ACI 318: máx(0.7√f'c/fy, 14.06/fy)·b·d.
+ * As mínimo (cm²), como DisenoFlexion.As_min. ACI 318: máx(0.7√f'c/fy, 14/fy)·b·d.
  * E.060 sísmica (21.4.4.1 y 21.5.2.1): máx(0.7√f'c/fy·b·d, As que da ϕMn = 1.2·Mcr).
  */
 export function asMin(fc: number, fy: number, b: number, h: number, d: number, aci: boolean): number {
   const base = ((0.7 * Math.sqrt(fc)) / fy) * b * d;
-  if (aci) return Math.max(base, (14.06 / fy) * b * d);
+  if (aci) return Math.max(base, (14 / fy) * b * d);
   const porMcr = asRequerido(1.2 * mcr(fc, b, h), b, d, fc, fy);
   return Math.max(base, Number.isFinite(porMcr) ? porMcr : 0);
 }

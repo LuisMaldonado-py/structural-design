@@ -55,7 +55,7 @@ export function PanelFiltro() {
         <Casilla etiqueta="Armado de placas" marcado={!!v.armadoPlacas} onCambio={() => toggle("armadoPlacas")} />
         {FUNCIONES.cimentacion && <Casilla etiqueta="Armado de cimentación" marcado={v.armadoCimentacion} onCambio={() => toggle("armadoCimentacion")} />}
         <Casilla etiqueta="Armado de losas" marcado={!!v.armadoLosas} onCambio={() => toggle("armadoLosas")} />
-        {(v.armadoVigas || v.armadoColumnas) &&
+        {(v.armadoVigas || v.armadoColumnas || v.armadoPlacas) &&
           <Casilla etiqueta="Incluir los que no verifican" marcado={v.armadoFallas} onCambio={() => toggle("armadoFallas")} />}
       </>}
     </>
