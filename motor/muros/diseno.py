@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from .curvatura import MomentoCurvatura
-from .interaccion import OpcionesInteraccion, SuperficieInteraccion
+from .interaccion import SuperficieInteraccion
 from .materiales import MaterialesMuro
 from .seccion import OpcionesArmado, SeccionMuro, area_barra, diam_barra
 
@@ -270,7 +270,6 @@ class OpcionesDisenoMuro:
     d_estribo: str = '3/8"'          # transversal del borde (informativo)
     rec_libre: float = 2.5
     factor_db: float = 8.0           # s ≤ factor·db (E.060: 10; ACI: 6)
-    norma_diagrama: str = "E.060"
     # Factor sobre δu/hm en el límite de c de los bordes: 1.0 = E.060-2009 21.9.7.4; 1.5 = ACI 318-19 18.10.6.2(a)
     # (criterio de la propuesta de actualización de la E.060). El mínimo 0.005 se aplica antes del factor.
     factor_desplazamiento: float = 1.0
@@ -474,7 +473,7 @@ class DisenoMuro:
                  op: OpcionesDisenoMuro | None = None) -> None:
         self.sec, self.mat, self.cargas = sec, mat, cargas
         self.op = op or OpcionesDisenoMuro()
-        self.sup = SuperficieInteraccion(sec, mat, OpcionesInteraccion(norma=self.op.norma_diagrama))
+        self.sup = SuperficieInteraccion(sec, mat)
         self.mc = MomentoCurvatura(sec, mat)
         self._ejes: Dict[Tuple[float, float], Optional[Dict[str, float]]] = {}   # c por (P, θ): se repite entre planos
 
@@ -1109,7 +1108,7 @@ def proponer_armado(sec: SeccionMuro, mat: MaterialesMuro, cargas: List[CargaMur
             return True
         if (d, largo, s_malla) not in flexion:
             armar_detallado(sec, armado(d, largo))
-            sup = SuperficieInteraccion(sec, mat, OpcionesInteraccion(norma=op.norma_diagrama))
+            sup = SuperficieInteraccion(sec, mat)
             mala = next((c for c in orden if sup.dc(c.P, c.M2, c.M3, "reducido") > 1.0), None)
             if mala is not None:
                 orden.remove(mala)

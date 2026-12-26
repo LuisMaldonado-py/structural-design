@@ -939,7 +939,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       const vuelve = actual.modoDiseno === "escaleras" && pedido !== "escaleras";
       const previas = vuelve ? [...actual.vistasGuardadas, ...actual.vistas.filter((v) => !actual.vistasGuardadas.some((q) => q.id === v.id))] : actual.vistas;
       const s = vuelve ? { ...actual, vistas: previas.length ? previas : [crearVista("planta", VISIBLE_INICIAL, actual.nivel, null)] } : actual;
-      // Un modo no disponible (src/lib/funciones.ts) o que no es del sistema (albañilería) vuelve a vigas
+      // Un modo en desarrollo apagado (src/lib/funciones.ts) o que no es del sistema (albañilería) vuelve a vigas
       const modoDiseno: ModoDiseno = modoDisponible(pedido) && modoDelSistema(pedido, s.config) ? pedido : "vigas";
       // Un solo diseño a la vez: la pestaña del otro se cierra, sin borrar diseños ni ediciones
       const detalladoAbierto = s.detalladoAbierto && modoDiseno === "vigas";

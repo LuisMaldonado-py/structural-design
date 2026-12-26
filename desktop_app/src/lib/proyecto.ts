@@ -12,7 +12,7 @@ import { useLosaStore } from "../store/useLosaStore";
 import { useAlbanileriaStore } from "../store/useAlbanileriaStore";
 import { useEscaleraStore } from "../store/useEscaleraStore";
 import { escritorio } from "../store/vistaPanel";
-import { ARMADO_APAGADO, FUNCIONES, modoDisponible } from "./funciones";
+import { FUNCIONES, modoDisponible } from "./funciones";
 import { modoDelSistema, sistemasColumna } from "./sistemaProyecto";
 import { gruposPisosVigentes } from "./pisosEtabs";
 import type { ModoDiseno } from "../types/beamDTO";
@@ -104,10 +104,9 @@ export async function restaurarProyecto(texto: string, ruta: string): Promise<vo
       ...(armado3D ? { armadoVigas: armado3D.vigas, armadoColumnas: armado3D.columnas } : {}),
     };
     if (Array.isArray(vigas.vistas)) {
-      vigas.vistas = (vigas.vistas as Vista[]).map((v) => ({ ...v, visible: { ...VISIBLE_INICIAL, ...viejo, ...v.visible, ...ARMADO_APAGADO } }));
+      vigas.vistas = (vigas.vistas as Vista[]).map((v) => ({ ...v, visible: { ...VISIBLE_INICIAL, ...viejo, ...v.visible } }));
     }
-    // Un proyecto guardado en un módulo no disponible se abre en vigas, sin las ventanas de ese módulo
-    const modoApagado = typeof vigas.modoDiseno === "string" && !modoDisponible(vigas.modoDiseno as ModoDiseno);
+    // Un proyecto guardado en un modo en desarrollo apagado se abre en vigas
     const sistemas = (vigas.config ?? useBeamStore.getState().config) as Parameters<typeof modoDelSistema>[1];
     useColumnStore.setState((s) => ({ config: { ...s.config, ...sistemasColumna(sistemas) } }));
     if (typeof vigas.modoDiseno === "string" && (!modoDisponible(vigas.modoDiseno as ModoDiseno) || !modoDelSistema(vigas.modoDiseno as ModoDiseno, sistemas))) vigas.modoDiseno = "vigas";
@@ -127,7 +126,7 @@ export async function restaurarProyecto(texto: string, ruta: string): Promise<vo
       proyecto: { ruta: window.structuralBeam ? ruta : null, nombre: nombreDeRuta(ruta), cambios: false },
       mensaje: `Proyecto abierto: ${nombreDeRuta(ruta)}`,
     } as Partial<ReturnType<typeof useBeamStore.getState>>);
-    if (d.ventanas && !enEscaleras && !modoApagado) escritorio.restaurar(d.ventanas);
+    if (d.ventanas && !enEscaleras) escritorio.restaurar(d.ventanas);
     useCimentacionStore.getState().cargar(d.cimentacion);
     useLosaStore.getState().cargar(d.losas);
     useAlbanileriaStore.getState().cargar(d.albanileria);
@@ -137,8 +136,8 @@ export async function restaurarProyecto(texto: string, ruta: string): Promise<vo
     restaurando = false;
   }
   if (d.abierto?.viga) await useBeamStore.getState().seleccionarViga(d.abierto.viga);
-  if (FUNCIONES.columnas && d.abierto?.columna) await useBeamStore.getState().abrirColumna(d.abierto.columna);
-  if (FUNCIONES.placas && d.abierto?.muro) await useMuroStore.getState().seleccionar(d.abierto.muro);
+  if (d.abierto?.columna) await useBeamStore.getState().abrirColumna(d.abierto.columna);
+  if (d.abierto?.muro) await useMuroStore.getState().seleccionar(d.abierto.muro);
   useBeamStore.setState((s) => ({ proyecto: { ...s.proyecto, cambios: false } }));
 }
 

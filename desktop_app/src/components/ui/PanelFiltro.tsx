@@ -51,10 +51,10 @@ export function PanelFiltro() {
         <div className="my-1 h-px bg-[var(--sb-border)]" />
         <div className={TITULO}>Armado 3D</div>
         <Casilla etiqueta="Armado de vigas" marcado={v.armadoVigas} onCambio={() => toggle("armadoVigas")} />
-        {(FUNCIONES.columnas || FUNCIONES.albanileria) && <Casilla etiqueta={FUNCIONES.albanileria ? "Armado de columnas y albañilería" : "Armado de columnas"} marcado={v.armadoColumnas} onCambio={() => toggle("armadoColumnas")} />}
-        {FUNCIONES.placas && <Casilla etiqueta="Armado de placas" marcado={!!v.armadoPlacas} onCambio={() => toggle("armadoPlacas")} />}
+        <Casilla etiqueta={FUNCIONES.albanileria ? "Armado de columnas y albañilería" : "Armado de columnas"} marcado={v.armadoColumnas} onCambio={() => toggle("armadoColumnas")} />
+        <Casilla etiqueta="Armado de placas" marcado={!!v.armadoPlacas} onCambio={() => toggle("armadoPlacas")} />
         {FUNCIONES.cimentacion && <Casilla etiqueta="Armado de cimentación" marcado={v.armadoCimentacion} onCambio={() => toggle("armadoCimentacion")} />}
-        {FUNCIONES.losas && <Casilla etiqueta="Armado de losas" marcado={!!v.armadoLosas} onCambio={() => toggle("armadoLosas")} />}
+        <Casilla etiqueta="Armado de losas" marcado={!!v.armadoLosas} onCambio={() => toggle("armadoLosas")} />
         {(v.armadoVigas || v.armadoColumnas) &&
           <Casilla etiqueta="Incluir los que no verifican" marcado={v.armadoFallas} onCambio={() => toggle("armadoFallas")} />}
       </>}

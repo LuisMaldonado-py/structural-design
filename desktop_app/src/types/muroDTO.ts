@@ -81,7 +81,7 @@ export interface OpcionesMuro {
   /** m, altura del piso entre apoyos laterales (espesor mínimo del alma, E.060 21.9.3.2). */
   hu?: number | null;
   /** null: cada paño usa su malla horizontal (lo normal); con valor, reemplaza la de todos los paños. */
-  d_horizontal: string | null; s_horizontal: number | null; d_estribo: string; norma_diagrama: string;
+  d_horizontal: string | null; s_horizontal: number | null; d_estribo: string;
   /** Factor sobre δu/hm en el límite de c de los bordes: 1 = E.060-2009 21.9.7.4; 1.5 = ACI 318-19 18.10.6.2 (propuesta E.060). */
   factor_desplazamiento?: number;
   /** Método de esfuerzos (21.9.7.5) con σu (kgf/cm²) ingresado a mano; sin marcar rige el de desplazamientos. */

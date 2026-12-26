@@ -10,7 +10,7 @@ Con F de compresión positiva: M3 = Σ F·x2 y M2 = Σ F·x3.
 Aquí P se informa con COMPRESIÓN POSITIVA (como la E.060); SAP la da con tracción positiva.
 
 Curva reducida (diseño): E.060-2009 9.3.2.2 (Ø = 0.70 → 0.90 cuando φPn baja de min(0.1 f'c Ag, φPb) a 0;
-Pn,máx = 0.80·Po) o ACI 318-19 (Ø por εt). Unidades: tonf y tonf·m.
+Pn,máx = 0.80·Po). Unidades: tonf y tonf·m.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from ..core.factores import phi_flexocompresion_e060
+from ..core.factores import phi_flexocompresion_e060, con_quiebres_phi
 from .materiales import MaterialesMuro
 from .seccion import SeccionMuro
 
@@ -31,8 +31,7 @@ KGCM_TM = 1e-5
 @dataclass
 class OpcionesInteraccion:
     n_angulos: int = 24              # como SAP (una curva cada 15°)
-    norma: str = "E.060"             # "E.060" | "ACI 318-19"
-    phi_c: float = 0.70              # E.060 estribos (ACI: 0.65)
+    phi_c: float = 0.70              # estribos
     phi_b: float = 0.90
     alfa_pmax: float = 0.80          # Pn,máx = alfa·Po en la curva reducida
     recortar_nominal: bool = True    # SAP «No phi» recorta la nominal en 0.80·Po (verificado en SAP v24)
@@ -63,8 +62,6 @@ class SuperficieInteraccion:
     def __init__(self, sec: SeccionMuro, mat: MaterialesMuro, op: OpcionesInteraccion | None = None) -> None:
         self.sec, self.mat = sec, mat
         self.op = op or OpcionesInteraccion()
-        if self.op.norma.startswith("ACI") and self.op.phi_c == 0.70:
-            self.op.phi_c = 0.65
         self.bx, self.by, self.As = sec.arrays_barras()
         self.Ag = sec.area
         self.Ast = float(self.As.sum())
@@ -173,19 +170,21 @@ class SuperficieInteraccion:
         extra = np.array([h / self.mat.concreto.beta1, 1.5 * h, 3 * h, 10 * h, 1e-2 * dt])
         return np.unique(np.concatenate([c, extra]))[::-1]
 
-    def _phi(self, Pn: np.ndarray, et: np.ndarray, Pnb: float) -> np.ndarray:
-        pc, pb = self.op.phi_c, self.op.phi_b
-        if self.op.norma.startswith("ACI"):
-            ey = self.mat.acero.eps_y
-            return np.clip(pc + (pb - pc) * (et - ey) / 0.003, pc, pb)
-        # 9.3.2.2 con la recta en ØPn (C-07), la misma función de las columnas
-        return phi_flexocompresion_e060(Pn, Pnb, self.mat.concreto.fc, self.Ag, pc, pb)
-
     def curva(self, theta_deg: float, factor_fy: float = 1.0) -> CurvaPM:
         cs = self._profundidades(theta_deg)
         fy = self.mat.acero.fy * factor_fy
         fc = self.mat.concreto.fc
         P, M2, M3, et, ext = self.estados(theta_deg, cs, fy=fy)
+        # Pb: barra extrema en fluencia
+        th = math.radians(theta_deg)
+        u = np.array([math.cos(th), math.sin(th)])
+        dt = float((ext - (self.bx * u[0] + self.by * u[1])).max()) if len(self.As) else 1.0
+        ecu = self.mat.concreto.eps_cu_diagrama
+        cb = ecu * dt / (ecu + self.mat.acero.eps_y * factor_fy)
+        k = int(np.abs(cs - cb).argmin())                 # cb ya es uno de los puntos (con fy nominal)
+        Pnb = float(P[k] if abs(cs[k] - cb) <= 1e-9 * cb else self.estados(theta_deg, np.array([cb]), fy=fy)[0][0])
+        cs, (P, M2, M3, et) = con_quiebres_phi(cs, (P, M2, M3, et), lambda x: self.estados(theta_deg, x, fy=fy)[:4], Pnb,
+                                               fc, self.Ag, self.op.phi_c)
         sx, sy = float((self.As * self.bx).sum()), float((self.As * self.by).sum())
         k0 = fy - 0.85 * fc if self.op.descontar_desplazado else fy
         P0 = 0.85 * fc * (self.Ag - self.Ast) + fy * self.Ast
@@ -196,14 +195,8 @@ class SuperficieInteraccion:
         M2 = np.concatenate([[k0 * sy], M2, [-fy * sy]])
         et = np.concatenate([[-self.mat.concreto.eps_cu_diagrama], et, [1.0]])
         c = np.concatenate([[np.inf], cs, [0.0]])
-        # Pb: barra extrema en fluencia
-        th = math.radians(theta_deg)
-        u = np.array([math.cos(th), math.sin(th)])
-        dt = float((ext - (self.bx * u[0] + self.by * u[1])).max()) if len(self.As) else 1.0
-        ecu = self.mat.concreto.eps_cu_diagrama
-        cb = ecu * dt / (ecu + self.mat.acero.eps_y * factor_fy)
-        Pnb = float(self.estados(theta_deg, np.array([cb]), fy=fy)[0][0])
-        phi = self._phi(P, et, Pnb)
+        # 9.3.2.2 con la recta en ØPn (C-07), la misma función de las columnas
+        phi = phi_flexocompresion_e060(P, Pnb, fc, self.Ag, self.op.phi_c, self.op.phi_b)
         phi[-1] = self.op.phi_b
         pmax = self.op.alfa_pmax * P0
         Pu = np.minimum(phi * P, self.op.phi_c * pmax)

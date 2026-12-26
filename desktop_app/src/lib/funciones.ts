@@ -2,26 +2,17 @@
 // después de cambiarlo hay que volver a compilar (npm run build en desktop_app, o Preparar-entorno.bat).
 import type { ModoDiseno } from "../types/beamDTO";
 
-/** Qué módulos y opciones están disponibles (vigas, siempre). */
+/** Qué módulos y opciones están disponibles. */
 export const FUNCIONES = {
-  columnas: false,
-  placas: false,
-  albanileria: false,
-  cimentacion: false,
-  losas: false,
+  placas: true,
+  albanileria: true,
+  cimentacion: true,
+  losas: true,
   escaleras: true,
-  /** «Proyecto E.060 (2026)» en Parámetros de diseño */
+  /** «Proyecto E.060 (2026)» en Parámetros de diseño (apagado: visible pero sin poder elegirse) */
   proyectoE060: true,
   modelosAuxiliares: true,
-} as const satisfies Record<Exclude<ModoDiseno, "vigas"> | "proyectoE060" | "modelosAuxiliares", boolean>;
+} as const;
 
-/** Vigas siempre; los demás modos según FUNCIONES. */
-export const modoDisponible = (m: ModoDiseno): boolean => m === "vigas" || FUNCIONES[m];
-
-/** Armado 3D según FUNCIONES, al abrir un proyecto guardado. */
-export const ARMADO_APAGADO: { armadoColumnas?: false; armadoPlacas?: false; armadoCimentacion?: false; armadoLosas?: false } = {
-  ...(FUNCIONES.columnas || FUNCIONES.albanileria ? {} : { armadoColumnas: false }),
-  ...(FUNCIONES.placas ? {} : { armadoPlacas: false }),
-  ...(FUNCIONES.cimentacion ? {} : { armadoCimentacion: false }),
-  ...(FUNCIONES.losas ? {} : { armadoLosas: false }),
-};
+/** Vigas y columnas siempre; los demás modos según FUNCIONES. */
+export const modoDisponible = (m: ModoDiseno): boolean => m === "vigas" || m === "columnas" || FUNCIONES[m];

@@ -10,7 +10,7 @@ más comprimida y la profundidad c medida desde esa fibra.
 
 Factor Ø del diagrama:
 - ACI 318: según εt (εty → εty + 0.003), Pn,máx = 0.80·Po (estribos) / 0.85·Po (espiral).
-- E.060: Ø varía linealmente de Øc a 0.90 cuando Pn baja de min(0.1·f'c·Ag/Øc, Pnb) a 0.
+- E.060: Ø varía linealmente de Øc a 0.90 cuando ØPn baja de min(0.1·f'c·Ag, ØPnb) a 0.
 Resultados en tonf y tonf·m.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..core.factores import phi_flexocompresion_e060
+from ..core.factores import phi_flexocompresion_e060, con_quiebres_phi
 from .config import FACTORES_PHI, Norma, ParametrosMotor, Transversal
 from .materiales import Materiales
 from .secciones import Seccion
@@ -383,6 +383,15 @@ class MotorInteraccion:
         """Diagrama completo (nominal, reducido y probable) para un ángulo del eje neutro."""
         u = np.array([math.cos(theta), math.sin(theta)])
         cs = self._profundidades_c(u, self._esquinas_tope(np.array([theta]))[0] if esquinas is None else esquinas)
+        ext, _ = self._extremos(u)
+        dt = float((ext - (self.bx * u[0] + self.by * u[1])).max())
+        cb = self.params.eps_cu * dt / (self.params.eps_cu + self.mat.eps_y)
+        fys = (self.mat.fy, self.fy_pr)
+        p, mx, my, e = self._estados_bloque(u, cs, fys)
+        Pnb = float(p[0][np.abs(cs - cb).argmin()])         # cb es uno de los puntos de la curva
+        if self.norma == Norma.E060:
+            cs, (p, mx, my, e) = con_quiebres_phi(cs, (p, mx, my, e), lambda x: self._estados_bloque(u, x, fys), Pnb,
+                                                  self.mat.fc, self.Ag, self.phi_c)
         n = len(cs)
         Pn, Mx, My, et = (np.empty(n + 2) for _ in range(4))
         Pp, Mpx, Mpy = (np.empty(n + 2) for _ in range(3))
@@ -393,18 +402,13 @@ class MotorInteraccion:
         Pn[0], Mx[0], My[0], et[0] = self.P0, k0 * sy, k0 * sx, -self.params.eps_cu
         k0p = fyp - 0.85 * self.mat.fc
         Pp[0], Mpx[0], Mpy[0] = self.P0_pr, k0p * sy, k0p * sx
-        fys = (self.mat.fy, fyp)
-        p, mx, my, et[1:n + 1] = self._estados_bloque(u, cs, fys)
+        et[1:n + 1] = e
         Pn[1:n + 1], Mx[1:n + 1], My[1:n + 1] = p[0], mx[0], my[0]
         Pp[1:n + 1], Mpx[1:n + 1], Mpy[1:n + 1] = p[1], mx[1], my[1]
         Pn[-1], Mx[-1], My[-1], et[-1] = self.T0, -self.mat.fy * sy, -self.mat.fy * sx, 1.0
         Pp[-1], Mpx[-1], Mpy[-1] = -fyp * self.Ast, -fyp * sy, -fyp * sx
         c_all = np.concatenate([[np.inf], cs, [0.0]])
 
-        ext, _ = self._extremos(u)
-        dt = float((ext - (self.bx * u[0] + self.by * u[1])).max())
-        cb = self.params.eps_cu * dt / (self.params.eps_cu + self.mat.eps_y)
-        Pnb = self.estado(u, cb)[0]
         phi = self._phi(Pn, et, Pnb)
         phi[-1] = self.phi_b
         Pu = np.minimum(phi * Pn, self.phiPn_max)

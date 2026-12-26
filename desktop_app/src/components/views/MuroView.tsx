@@ -2021,7 +2021,6 @@ function TablaCargas({ id, sub }: { id: string; sub?: SubseccionDiseno }) {
                                       onBlur={(e) => { const v = Number(e.target.value.replace(",", ".")); ms.setOpciones({ [k]: e.target.value.trim() && v > 0 ? v : null }); }} />)}
           </span>;
         })}
-        {op && par("Norma P-M", <select className="sb-input" value={op.norma_diagrama} onChange={(e) => ms.setOpciones({ norma_diagrama: e.target.value })}><option value="E.060">E.060</option><option value="ACI 318-19">ACI 318-19</option></select>)}
         {op && par("Bordes: c lím", (
           <select className="sb-input" value={op.factor_desplazamiento ?? 1} title="Límite de c de los elementos de borde: lm / (600·k·δu/hm)"
                   onChange={(e) => ms.setOpciones({ factor_desplazamiento: Number(e.target.value) })}>

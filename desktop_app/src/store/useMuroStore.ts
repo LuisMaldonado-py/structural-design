@@ -30,7 +30,7 @@ export const DIAM_CM: Record<string, number> = {
 
 const OPCIONES_INICIALES: OpcionesMuro = {
   hm: 15, delta_u: null, R: 6, amplificacion_min: 1.5, d_horizontal: null, s_horizontal: null,
-  d_estribo: '3/8"', norma_diagrama: "E.060", factor_desplazamiento: 1, esfuerzo_manual: false, sigma_manual: null,
+  d_estribo: '3/8"', factor_desplazamiento: 1, esfuerzo_manual: false, sigma_manual: null,
 };
 const ARMADO_INICIAL: OpcionesArmadoMuro = { d_borde: '3/4"', d_malla: '3/8"', s_malla: 20, s_borde: 15, largo_borde: null, rec_libre: 2.5, armado_h: "exterior" };
 

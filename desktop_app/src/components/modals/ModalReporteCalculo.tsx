@@ -470,7 +470,7 @@ function MemoriaTramo({ p, viga, k, sistema, bloque, deflexion, fisuracion }: {
       {!bloque.torsion ? <P><i>{SIN_TORSOR}</i></P>
         : torsionDiseno
           ? <SeccionTorsion t={bloque.torsion} Tu={TuCaras} TuCentro={TuCentro} n={tabla(3)} nEstribo={nEstribo} sColocado={{ conf: cf.sCm, resto: cf.sncCm }} piel={p.estribos_render[k]?.piel} />
-          // Despreciable: una línea; las tablas y el torsor solo cuando se diseña por torsión
+          // Despreciable: una línea (Luis, M-07); las tablas y el torsor solo cuando se diseña por torsión
           : <P>{fx("", `T_u = ${n2(Math.max(TuCaras, TuCentro))} \\le \\phi T_{umbral} = ${n2(bloque.torsion.umbral)}\\ \\text{tonf·m}`)}: se desprecia (E.060 11.6.1).</P>}
 
       <H2>{++nSec}. Longitud de los bastones</H2>

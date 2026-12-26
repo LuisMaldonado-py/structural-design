@@ -33,7 +33,7 @@ export function ModalImportarEtabs() {
   const cargarModelo = useBeamStore((s) => s.cargarModelo);
   const modo = useBeamStore((s) => s.modo);
   const ocupado = useBeamStore((s) => s.ocupado);
-  // Por defecto, solo el modelo original: los auxiliares corren copias en ETABS y tardan. Con ellos,
+  // Por defecto, solo el modelo original (Luis, 2026-12-21): los auxiliares corren copias en ETABS y tardan. Con ellos,
   // Vg isostático del modelo articulado para el cortante por capacidad (E.060 21.4.3 y 21.5.4.1) y gravedad sin
   // acortamiento axial; la opción sigue disponible
   const [auxiliares, setAuxiliares] = useState(false);

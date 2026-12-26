@@ -1,9 +1,9 @@
 {
-  "name": "structural-design-vigas-escaleras",
-  "productName": "STRUCTURAL DESIGN - Vigas y escaleras",
+  "name": "structural-design",
+  "productName": "STRUCTURAL DESIGN",
   "private": true,
-  "version": "0.1.1",
-  "description": "STRUCTURAL DESIGN - Diseño de vigas y escaleras de concreto armado (NTE E.060 / ACI 318)",
+  "version": "0.2.0",
+  "description": "STRUCTURAL DESIGN - Diseño de elementos de concreto armado y albañilería confinada (NTE E.060, E.070 / ACI 318)",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
@@ -50,9 +50,9 @@
     "esbuild@0.21.5": true
   },
   "build": {
-    "appId": "pe.structural.design.vigasescaleras",
-    "productName": "STRUCTURAL DESIGN - Vigas y escaleras",
-    "executableName": "STRUCTURAL DESIGN - Vigas y escaleras",
+    "appId": "pe.structural.design",
+    "productName": "STRUCTURAL DESIGN",
+    "executableName": "STRUCTURAL DESIGN",
     "directories": {
       "output": "release"
     },
@@ -80,8 +80,8 @@
       "oneClick": true,
       "perMachine": false,
       "createDesktopShortcut": true,
-      "shortcutName": "STRUCTURAL DESIGN - Vigas y escaleras",
-      "artifactName": "STRUCTURAL-DESIGN-Vigas-y-escaleras-${version}-instalador.${ext}",
+      "shortcutName": "STRUCTURAL DESIGN",
+      "artifactName": "STRUCTURAL-DESIGN-${version}-instalador.${ext}",
       "installerIcon": "scripts/icono.ico",
       "uninstallerIcon": "scripts/icono.ico",
       "deleteAppDataOnUninstall": false,
@@ -92,7 +92,6 @@
         "provider": "github",
         "owner": "LuisMaldonado-py",
         "repo": "structural-design",
-        "channel": "vigas-escaleras",
         "releaseType": "release"
       }
     ]

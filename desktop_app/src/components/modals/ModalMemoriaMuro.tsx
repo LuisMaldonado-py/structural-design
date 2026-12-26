@@ -113,8 +113,6 @@ function MemoriaMuro({ r, id, fuente }: { r: ResultadoMuro; id: string; fuente?:
   const fc = Number(r.materiales.concreto.fc ?? 210), fy = Number(r.materiales.acero.fy ?? 4200), Es = Number(r.materiales.acero.Es ?? 2e6);
   const hm = Number(op.hm ?? 0), R = Number(op.R ?? 6), ampMin = Number(op.amplificacion_min ?? 1.5);
   const phiV = Number(op.phi_corte ?? 0.85), k = Number(r.bordes.factor ?? op.factor_desplazamiento ?? 1);
-  const aci = String(op.norma_diagrama ?? "E.060").startsWith("ACI");
-  const phiC = aci ? 0.65 : 0.7;
   const filas = r.flexocompresion.filas;
   const gob = filas.reduce((m, f, i) => (f.dc > filas[m].dc ? i : m), 0);
   const fg = filas[gob];
@@ -155,7 +153,7 @@ function MemoriaMuro({ r, id, fuente }: { r: ResultadoMuro; id: string; fuente?:
         ...(porDir.length ? porDir.map((pl): [string, string, string] => [`R_{${pl.direccion}}`, n1(pl.R ?? R), `Coeficiente de reducción sísmica en ${pl.direccion}`])
                           : [["R", n1(R), "Coeficiente de reducción sísmica"] as [string, string, string]]),
       ]} />
-      {/* El ϕ del diagrama (E.060 o ACI) ya lo dice su fórmula en 2 */}
+      {/* El ϕ del diagrama ya lo dice su fórmula en 2 */}
       <P>Fuerzas {fuente === "etabs" || fuente === "modelo" ? "de ETABS" : fuente === "manual" ? "editadas" : "de ejemplo"} en los ejes locales de la placa.</P>
       <figure className="my-3" style={TINTA_HOJA}>
         <Fig w={wSeccion} h={hSeccion}><SeccionEjes sec={sec} w={wSeccion} h={hSeccion} p={PM} piezas /></Fig>
@@ -166,10 +164,8 @@ function MemoriaMuro({ r, id, fuente }: { r: ResultadoMuro; id: string; fuente?:
       <H2>2. Flexocompresión</H2>
       <P>Superficie de interacción por compatibilidad de deformaciones (<TexT f={"\\varepsilon_{cu} = 0.003"} />, bloque de Whitney, acero elastoplástico, descontando el concreto desplazado) en 72 orientaciones del eje neutro. <TexT f="P > 0" /> en compresión; M3 y M2 en los ejes locales.</P>
       {/* Las fórmulas que no caben en el ancho de la hoja van en dos renglones (gathered / aligned), nunca fuera del papel */}
-      <Ec f={`\\begin{gathered} P_o = 0.85\\,f'_c\\,(A_g - A_{st}) + f_y\\,A_{st} = ${n2(sup.Po)}\\ \\text{tonf} \\\\ \\phi P_{n,\\text{máx}} = ${phiC.toFixed(2)}\\,(0.80\\,P_o) = ${n2(sup.phiPn_max)}\\ \\text{tonf} \\end{gathered}`} ref_="E.060 10.3.6 y 9.3.2.2" />
-      {aci
-        ? <Ec f={"\\phi = 0.65 + 0.25\\,\\frac{\\varepsilon_t - \\varepsilon_y}{0.003},\\qquad 0.65 \\le \\phi \\le 0.90"} ref_="ACI 318-19 21.2.2" />
-        : <Ec f={"\\phi = 0.90 - 0.20\\,\\frac{\\phi P_n}{P_0},\\qquad 0.70 \\le \\phi \\le 0.90,\\qquad P_0 = \\min\\!\\left(0.1\\,f'_c A_g,\\ 0.70\\,P_b\\right)"} ref_="E.060 9.3.2.2" />}
+      <Ec f={`\\begin{gathered} P_o = 0.85\\,f'_c\\,(A_g - A_{st}) + f_y\\,A_{st} = ${n2(sup.Po)}\\ \\text{tonf} \\\\ \\phi P_{n,\\text{máx}} = 0.70\\,(0.80\\,P_o) = ${n2(sup.phiPn_max)}\\ \\text{tonf} \\end{gathered}`} ref_="E.060 10.3.6 y 9.3.2.2" />
+      <Ec f={"\\phi = 0.90 - 0.20\\,\\frac{\\phi P_n}{P_0},\\qquad 0.70 \\le \\phi \\le 0.90,\\qquad P_0 = \\min\\!\\left(0.1\\,f'_c A_g,\\ 0.70\\,P_b\\right)"} ref_="E.060 9.3.2.2" />
       <figure className="my-3">
         <div className="grid grid-cols-2 gap-2">
           <Fig w={330} h={300}><GraficoPMEje r={r} eje="M3" w={330} h={300} p={PM} /></Fig>

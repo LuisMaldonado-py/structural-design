@@ -266,7 +266,7 @@ export function MenuBar() {
   // Información técnica de cada módulo: su diagrama de flujo (pendiente). Los temas de vigas (flexión y corte, anclaje,
   // empalmes y deflexiones: s.abrirAyuda, AyudaModal) se guardan para el documento técnico
   const ayuda: ItemMenu[] = [
-    ...["vigas", ...(FUNCIONES.columnas ? ["columnas"] : []), ...(FUNCIONES.placas ? ["placas"] : []), ...(FUNCIONES.cimentacion ? ["cimentación"] : [])].map((m): ItemMenu => ({ etiqueta: `Información técnica de ${m}`, accion: () => undefined, deshabilitado: true })),
+    ...["vigas", "columnas", "placas", ...(FUNCIONES.cimentacion ? ["cimentación"] : [])].map((m): ItemMenu => ({ etiqueta: `Información técnica de ${m}`, accion: () => undefined, deshabilitado: true })),
     { tipo: "separador" },
     { etiqueta: "Buscar actualizaciones…", accion: () => void buscarActualizacion().then((m) => m && s.setMensaje(m)) },
     { etiqueta: "Acerca de STRUCTURAL DESIGN", accion: () => s.abrirModal("acerca") },
@@ -357,8 +357,8 @@ export function Toolbar() {
         Diseño:
         <select aria-label="Elementos en diseño" className="sb-input h-[18px] w-[104px] px-0.5 text-[10.5px]" value={s.modoDiseno} onChange={(e) => s.setModoDiseno(e.target.value as ModoDiseno)}>
           <option value="vigas">Vigas</option>
-          {/* Los demás módulos, según src/lib/funciones.ts */}
-          {FUNCIONES.columnas && <option value="columnas">Columnas</option>}
+          <option value="columnas">Columnas</option>
+          {/* En desarrollo: solo con las funciones en desarrollo encendidas (src/lib/funciones.ts) */}
           {FUNCIONES.placas && <option value="placas">Placas</option>}
           {/* Albañilería solo si alguna dirección es de albañilería (lib/sistemaProyecto.ts) */}
           {FUNCIONES.albanileria && usaAlbanileria(s.config) && <option value="albanileria">Albañilería</option>}

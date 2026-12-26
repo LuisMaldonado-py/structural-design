@@ -1,7 +1,7 @@
 // Memorias de cálculo de albañilería confinada (NTE E.070), con las piezas comunes de todas las memorias (piezasMemoria.tsx):
 //  · «Todos los muros»: hoja apaisada con la densidad de muros, la tabla de muros de cada piso y dirección y la tabla
 //    vertical de columnas de confinamiento y vigas soleras (las mismas tablas del panel: views/tablasAlbanileria.tsx).
-//  · Un muro: hoja vertical con el orden de la memoria (características, cargas, esfuerzo axial, agrietamiento,
+//  · Un muro: hoja vertical con el orden de la memoria de Luis (características, cargas, esfuerzo axial, agrietamiento,
 //    sismo severo, refuerzo horizontal, columnas, solera y cimiento) y, al final, su detalle (lib/planoAlbanileria.ts).
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
