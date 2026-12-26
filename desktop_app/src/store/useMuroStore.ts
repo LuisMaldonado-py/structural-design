@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { areaBarra, diamBarra } from "../engine/aceros";
 import { textoNoCumple } from "./useColumnStore";
 import { backend, modoBackend } from "../api/backend";
 import { rectangulosSubseccion, seccionDeSubseccion, subseccionesDe, type SubseccionDiseno } from "../lib/subseccionMuro";
@@ -21,12 +22,8 @@ export const claveSub = (patron: string, idSub: string) => `${patron}#${idSub}`;
 export type FiltroFranjaMuro = "todos" | "M3" | "M2" | "0" | "180" | "90" | "270" | "biaxial";
 
 export const DIAMETROS_MURO = ['6mm', '8mm', '3/8"', '12mm', '1/2"', '5/8"', '3/4"', '1"', '1 3/8"'];
-export const AREA_BARRA: Record<string, number> = {
-  '6mm': 0.28, '8mm': 0.5, '3/8"': 0.71, '12mm': 1.13, '1/2"': 1.29, '5/8"': 1.99, '3/4"': 2.84, '1"': 5.1, '1 3/8"': 10.06,
-};
-export const DIAM_CM: Record<string, number> = {
-  '6mm': 0.60, '8mm': 0.80, '3/8"': 0.953, '12mm': 1.20, '1/2"': 1.27, '5/8"': 1.588, '3/4"': 1.905, '1"': 2.54, '1 3/8"': 3.581,
-};
+export const AREA_BARRA: Record<string, number> = Object.fromEntries(DIAMETROS_MURO.map((d) => [d, areaBarra(d)]));
+export const DIAM_CM: Record<string, number> = Object.fromEntries(DIAMETROS_MURO.map((d) => [d, diamBarra(d)]));
 
 const OPCIONES_INICIALES: OpcionesMuro = {
   hm: 15, delta_u: null, R: 6, amplificacion_min: 1.5, d_horizontal: null, s_horizontal: null,
@@ -48,7 +45,7 @@ export const REC_MALLA = 2.5;
 /** Distancia (cm) de la cara del paño al centro de sus barras verticales de malla: con el acero horizontal por fuera
  *  («exterior»), la vertical va un diámetro horizontal más adentro. */
 export const recMallaVertical = (p: PanelMuro, armado: ArmadoHorizontalMuro = p.armado_h ?? "exterior", dH = p.d_malla_h ?? '3/8"'): number =>
-  REC_MALLA + (armado === "exterior" ? (DIAM_CM[dH] ?? 0.953) : 0) + (DIAM_CM[p.d_malla_v ?? '3/8"'] ?? 0.953) / 2;
+  REC_MALLA + (armado === "exterior" ? (DIAM_CM[dH] ?? DIAM_CM['3/8"']) : 0) + (DIAM_CM[p.d_malla_v ?? '3/8"'] ?? DIAM_CM['3/8"']) / 2;
 
 /** Prolongación (cm) del extremo (x, y) del paño p: medio espesor del mayor paño no alineado que llega ahí. */
 export const extensionPanel = (paneles: PanelMuro[], p: PanelMuro, x: number, y: number): number => {
@@ -404,7 +401,7 @@ export function regenerarArmadoSeccion(sec: SeccionMuro): void {
       if (z.con_barras === false) return;
 
       const rec = z.rec_libre ?? 2.5;
-      const dEst = DIAM_CM[z.d_estribo ?? '3/8"'] ?? 0.953;
+      const dEst = DIAM_CM[z.d_estribo ?? '3/8"'] ?? DIAM_CM['3/8"'];
       const dEsq = z.d_esquina || z.d || '3/4"';
       const dCaraB = z.d_borde_b || z.d || '3/4"';
       const dCaraL = z.d_borde_L || z.d || '3/4"';

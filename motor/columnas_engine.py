@@ -97,12 +97,13 @@ def _ejes_alineados(angulo: float) -> bool:
 
 
 def opciones_de(config: ConfiguracionColumnas, angulo: float = 0.0, empalme: Optional[bool] = None) -> OpcionesDiseno:
-    """Opciones del motor; los sistemas se asignan a los ejes locales según el giro de la columna."""
+    """Opciones del motor; los sistemas se asignan a los ejes locales según el giro de la columna.
+    El Ø del diagrama es siempre el de la E.060 (9.3.2.2, por carga axial), aunque la configuración traiga otra norma."""
     sx, sy = Sistema(config.sistema_x), Sistema(config.sistema_y)
     if not _ejes_alineados(angulo):
         sx, sy = sy, sx
     return OpcionesDiseno(sistema=sx, sistema_y=sy, criterio_dc=CriterioDC[config.criterio_dc],
-                          norma_diagrama=Norma[config.norma_diagrama], empalme=config.empalme if empalme is None else empalme,
+                          norma_diagrama=Norma.E060, empalme=config.empalme if empalme is None else empalme,
                           confinar_toda=config.confinar_toda, paso_espaciamiento=config.paso_estribos,
                           magnificar_momentos=config.magnificar_momentos)
 

@@ -13,7 +13,7 @@ export interface ConfiguracionColumnas {
   estribo: string;
   rho_inicial: number;
   criterio_dc: "RADIAL" | "P_CONSTANTE" | "BRESLER";
-  /** Ø del diagrama P-M: E.060 (9.3.2.2). ACI318 es un criterio ACI, aún no disponible. */
+  /** Ø del diagrama P-M: siempre E.060 (9.3.2.2); ACI318 solo en proyectos antiguos, se ignora. */
   norma_diagrama: "ACI318" | "E060";
   /** Mpr del cortante en pórticos y dual II: true, con fs = 1.25·fy y Ø = 1 (ACI 318); false, 1.25·Mn (E.060 21.6.5.1). */
   mpr_por_fy?: boolean;

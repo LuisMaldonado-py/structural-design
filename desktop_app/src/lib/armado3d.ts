@@ -311,8 +311,8 @@ export function refuerzoCimentacion(
     const fila = (txt: string | null, superior: boolean) => {
       const q = barrasDe(txt);
       if (!q) return;
-      const db = dbM(q.d), zc = superior ? zTop - rc - 0.0095 - db / 2 : zTop - v.h + rc + 0.0095 + db / 2, g = gancho(db) * (superior ? -1 : 1);
-      const t0 = v.b / 2 - rc - 0.0095 - db / 2;
+      const db = dbM(q.d), zc = superior ? zTop - rc - dbM('3/8"') - db / 2 : zTop - v.h + rc + dbM('3/8"') + db / 2, g = gancho(db) * (superior ? -1 : 1);
+      const t0 = v.b / 2 - rc - dbM('3/8"') - db / 2;
       const ts = q.n > 1 ? Array.from({ length: q.n }, (_, i) => -t0 + (2 * t0 * i) / (q.n - 1)) : [0];
       ts.forEach((t) => barra("vigaCim", v.id, q.d, [P(s0, t, zc + g), P(s0, t, zc), P(s1, t, zc), P(s1, t, zc + g)]));
     };

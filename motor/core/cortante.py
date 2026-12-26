@@ -166,8 +166,8 @@ class DisenoCortante:
         cortante y se aplica Av mín cuando Vu > ϕVc/2 (E.060 11.5.6). ``s_max_extra`` (cm): tope adicional para So y
         Snc, p. ej. 16 db, 48 de, b con acero en compresión (E.060 7.11.1).
         """
-        Av_est = n_ramas * TABLA_ACEROS.get(nom_est, {}).get('area', 0.71)
-        dest_cm = TABLA_ACEROS.get(nom_est, {}).get('diam', 0.95)
+        Av_est = n_ramas * TABLA_ACEROS.get(nom_est, TABLA_ACEROS['3/8"'])['area']
+        dest_cm = TABLA_ACEROS.get(nom_est, TABLA_ACEROS['3/8"'])['diam']
 
         Lo_cm = 2.0 * self.sec.h if self.sistema != "no_sismica" else 0.0
 

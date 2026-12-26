@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
+from ..core.constantes import TABLA_ACEROS
+
 
 # ----------------------------------------------------------------------------
 # Listas desplegables
@@ -86,18 +88,18 @@ class Diametro:
     db: float       # cm
 
 
-ACEROS: dict[str, Diametro] = {d.nombre: d for d in (
-    Diametro('Ø1/4"', 0.317, 0.635),
-    Diametro('Ø3/8"', 0.710, 0.950),
-    Diametro('Ø1/2"', 1.290, 1.270),
-    Diametro('Ø5/8"', 1.990, 1.588),
-    Diametro('Ø3/4"', 2.840, 1.905),
-    Diametro('Ø1"', 5.100, 2.540),
-    Diametro('Ø1 3/8"', 10.060, 3.581),
-    Diametro('#5', 1.990, 1.588),
-    Diametro('6mm', 0.280, 0.600),
-    Diametro('8mm', 0.500, 0.800),
-)}
+def _catalogo() -> dict[str, Diametro]:
+    """La tabla única (core/constantes.py) con los nombres de este módulo: «Ø» en los diámetros en pulgadas."""
+    cat = {}
+    for d, q in TABLA_ACEROS.items():
+        if q["area"] > 0:
+            nombre = f"Ø{d}" if d.endswith('"') else d
+            cat[nombre] = Diametro(nombre, q["area"], q["diam"])
+    cat["#5"] = Diametro("#5", TABLA_ACEROS['5/8"']["area"], TABLA_ACEROS['5/8"']["diam"])
+    return cat
+
+
+ACEROS: dict[str, Diametro] = _catalogo()
 
 
 def acero(nombre: str) -> Diametro:

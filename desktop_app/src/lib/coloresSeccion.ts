@@ -1,5 +1,6 @@
 // Colores de la sección transversal de columnas (tokens --sb-col-* de index.css), como en la lámina de referencia:
 // concreto plomo, estribo principal azul, estribos y rombos complementarios verdes, grapas naranjas y barras negras.
+import { diamBarra } from "../engine/aceros";
 import type { PiezaSeccion } from "../types/columnaDTO";
 
 export const COLOR_SECCION = {
@@ -30,15 +31,15 @@ export function colorPieza(p: Pick<PiezaSeccion, "tipo" | "elemento">): string {
  */
 export const COLOR_DIAMETRO_3D: [string, number, number][] = [
   // [diámetro, db (cm), color]
-  ["6mm", 0.6, 0x9aa5b1],      // gris
-  ["8mm", 0.8, 0x00a8c6],      // cian
-  ['3/8"', 0.953, 0xf2c200],   // amarillo
-  ["12mm", 1.2, 0xf28c28],     // naranja
-  ['1/2"', 1.27, 0x2e9e44],    // verde
-  ['5/8"', 1.588, 0xd7262e],   // rojo
-  ['3/4"', 1.905, 0x1f5fd1],   // azul
-  ['1"', 2.54, 0xb02fc0],      // magenta
-  ['1 3/8"', 3.58, 0x8a5a2b],  // marrón
+  ["6mm", diamBarra("6mm"), 0x9aa5b1],      // gris
+  ["8mm", diamBarra("8mm"), 0x00a8c6],      // cian
+  ['3/8"', diamBarra('3/8"'), 0xf2c200],   // amarillo
+  ["12mm", diamBarra("12mm"), 0xf28c28],     // naranja
+  ['1/2"', diamBarra('1/2"'), 0x2e9e44],    // verde
+  ['5/8"', diamBarra('5/8"'), 0xd7262e],   // rojo
+  ['3/4"', diamBarra('3/4"'), 0x1f5fd1],   // azul
+  ['1"', diamBarra('1"'), 0xb02fc0],      // magenta
+  ['1 3/8"', diamBarra('1 3/8"'), 0x8a5a2b],  // marrón
 ];
 
 /** Diámetro y color 3D de una barra: por su nombre («Ø5/8"», «5/8"») o, sin él, por su db (m) más cercano. */

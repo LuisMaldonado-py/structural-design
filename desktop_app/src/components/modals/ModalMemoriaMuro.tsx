@@ -88,13 +88,13 @@ function computoAcero(r: ResultadoMuro) {
   const horizontal = r.cuantias.filas.map((f) => {
     const p = sec.paneles.find((q) => q.id === f.panel);
     const L = p ? Math.hypot(p.x2 - p.x1, p.y2 - p.y1) : 0;
-    const a = AREA_BARRA[f.d_h ?? '3/8"'] ?? 0.71, cort = f.cortinas ?? 2;
+    const a = AREA_BARRA[f.d_h ?? '3/8"'] ?? AREA_BARRA['3/8"'], cort = f.cortinas ?? 2;
     return { panel: numeroPano(sec, f.panel), texto: armado(cort, f.d_h ?? '3/8"', f.s_h), kg: f.s_h > 0 ? (100 / f.s_h) * cort * (L / 100) * a * KG_M : 0 };
   });
   const transversal = sec.zonas.map((z) => {
     const piezas = piezasDeZona(z, sec);
     const largo = piezas.reduce((s, q) => s + longitudPolilinea(q.puntos), 0);
-    const a = AREA_BARRA[z.d_estribo ?? '3/8"'] ?? 0.71, s = z.s_estribo ?? 10;
+    const a = AREA_BARRA[z.d_estribo ?? '3/8"'] ?? AREA_BARRA['3/8"'], s = z.s_estribo ?? 10;
     return { zona: z.id, texto: armado(piezas.length, z.d_estribo ?? '3/8"', s), kg: (100 / s) * (largo / 100) * a * KG_M };
   });
   const suma = (v: { kg: number }[]) => v.reduce((s, q) => s + q.kg, 0);

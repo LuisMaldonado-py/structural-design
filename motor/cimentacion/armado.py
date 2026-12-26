@@ -100,7 +100,7 @@ def ld_gancho(diametro: str, fc: float, fy: float, rec_lateral: float = 0.0) -> 
     return _calc(fc, fy).calcular_ldh_e060(db, sismico=False, factor=f07) / 100
 
 
-D_ESTRIBO_VC = 0.95       # cm, estribo Ø3/8" de las vigas de cimentación (estribos_viga)
+D_ESTRIBO_VC = TABLA_ACEROS['3/8"']["diam"]   # cm, estribo Ø3/8" de las vigas de cimentación (estribos_viga)
 
 
 def barras_por_capa(b_m: float, diametro: str, rec_cm: float = 7.5) -> int:

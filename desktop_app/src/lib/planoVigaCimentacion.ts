@@ -11,6 +11,7 @@
 // - Cotas: columnas y luces libres arriba (y el total), alturas a la derecha (solado, zapata, viga, hasta el NPT), NFZ.
 // - Cortes de cada tramo (los iguales comparten letra) con la marca del alto de la sección, y sus secciones a la derecha
 //   como las de vigas, con el relleno a los lados (ANSI37), el solado y «r = 7.5 cm».
+import { areaBarra, diamBarra } from "../engine/aceros";
 import { formatoCota } from "./geometria";
 import type { PlanoMuro } from "./planoMuro";
 import { diametroCm } from "./piezasMuro";
@@ -34,7 +35,7 @@ export const TECNOPOR = 0.10;                        // m, tecnopor bajo la viga
 const PROF_SOMERA = 0.60;
 const SOBRE_VIGA = 0.40;                             // m, columna sobre la viga honda hasta su rotura
 const COTA_SOBRE_NPT = 0.25;                         // m: cotas de bastones superiores sobre el NPT (viga cercana al NPT)
-const AV_ESTRIBO = 2 * 0.71;                          // cm², estribo Ø3/8" de dos ramas
+const AV_ESTRIBO = 2 * areaBarra('3/8"');                          // cm², estribo Ø3/8" de dos ramas
 const S_MIN_ESTRIBO = 0.10, S_MAX_ESTRIBO = 0.30;     // m
 
 /** Estribos Ø3/8" de una viga de cimentación: 1@.05 y el resto a s (motor estribos_viga; resultados antiguos: Av/s,
@@ -78,7 +79,7 @@ export interface DatosVigaCim {
 // Armado de la viga como payload del plano de vigas (x desde la cara exterior de la primera columna, y desde el fondo)
 const SEP_NIVEL = 0.035;          // bastón bajo el corrido, como los escalones del detallador (json_exporter)
 const PASO_GANCHO = 0.025;        // m entre ganchos de un mismo extremo: nunca coinciden (cada uno por dentro del anterior)
-const DB_ESTRIBO = 0.0095;
+const DB_ESTRIBO = diamBarra('3/8"') / 100;
 
 /** Tramo de una viga de cimentación: su resultado y dónde está el eje de su columna A (x local) y hacia dónde va B. */
 export interface TramoVigaCim { rv: ResultadoVigaCim; xA: number; sentido: 1 | -1 }

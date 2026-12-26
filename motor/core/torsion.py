@@ -43,7 +43,7 @@ class DisenoTorsion:
         """
         Acp = self.sec.b * self.sec.h
         Pcp = 2.0 * (self.sec.b + self.sec.h)
-        dest_cm = TABLA_ACEROS.get(nom_est, {}).get('diam', 0.95)
+        dest_cm = TABLA_ACEROS.get(nom_est, TABLA_ACEROS['3/8"'])['diam']
         c_eje_estribo = self.sec.rec_libre + dest_cm / 2.0
         b_oh = max(0.0, self.sec.b - 2.0 * c_eje_estribo)
         h_oh = max(0.0, self.sec.h - 2.0 * c_eje_estribo)

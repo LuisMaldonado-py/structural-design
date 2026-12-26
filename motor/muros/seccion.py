@@ -19,10 +19,12 @@ import shapely
 from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.ops import unary_union
 
-# Diámetros comerciales (Perú): área cm², diámetro cm
+from ..core.constantes import TABLA_ACEROS
+
+# Diámetros de placas (de menor a mayor) con su área (cm²) y diámetro (cm) de la tabla única
 DIAMETROS: Dict[str, Tuple[float, float]] = {
-    '6mm': (0.28, 0.60), '8mm': (0.50, 0.80), '3/8"': (0.71, 0.953), '12mm': (1.13, 1.20), '1/2"': (1.29, 1.27),
-    '5/8"': (1.99, 1.588), '3/4"': (2.84, 1.905), '1"': (5.10, 2.54), '1 3/8"': (10.06, 3.581),
+    d: (TABLA_ACEROS[d]["area"], TABLA_ACEROS[d]["diam"])
+    for d in ('6mm', '8mm', '3/8"', '12mm', '1/2"', '5/8"', '3/4"', '1"', '1 3/8"')
 }
 
 

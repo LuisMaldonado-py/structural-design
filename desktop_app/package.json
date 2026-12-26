@@ -2,7 +2,7 @@
   "name": "structural-design",
   "productName": "STRUCTURAL DESIGN",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "STRUCTURAL DESIGN - Diseño de elementos de concreto armado y albañilería confinada (NTE E.060, E.070 / ACI 318)",
   "main": "electron/main.cjs",
   "type": "module",

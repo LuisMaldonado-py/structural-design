@@ -22,6 +22,7 @@
 // En metros, coordenadas globales de la planta.
 import { formatoCota, huellaColumna, columnaFisica, deNivel, rectSegmento } from "./geometria";
 import { apoyosPlanta, bordeCajas, encadenar, cabeTexto, cajaDe as cajaPlano, cajasPoligono, ejesPlanta, lienzo, murosUnidosPlanta, rect, restar, tramosLibres, type CajaPlano, type Lienzo } from "./lienzoPlano";
+import { areaBarra, diamBarra } from "../engine/aceros";
 import { anchoRomans } from "./fuenteRomans";
 import { ejesViguetas } from "./losas3d";
 import { modeloFisico } from "./modeloFisico";
@@ -46,7 +47,8 @@ const LUZ_COSTURA = [5.5, 9.0];                     // m: desde 5.5 una vigueta 
 // Gancho abatido en planta: llega casi a la otra barra; el inferior, metido DESFASE dentro del superior para que los dos
 // ganchos de un mismo apoyo no coincidan (como sus plantas y el plano de vigas)
 const PATA = 1.7 * PRIMERA, DESFASE = 0.05;          // m
-const DIAMETRO: Record<string, number> = { '1/4"': 0.0064, "6mm": 0.006, "8mm": 0.008, '3/8"': 0.0095, '1/2"': 0.0127, '5/8"': 0.0159, '3/4"': 0.0191 };
+/** Diámetro (m) de una barra para su grosor en el plano. */
+const grosorBarra = (d: string): number => (diamBarra(d) || diamBarra('3/8"')) / 100;
 
 export interface DatosPlanoLosa {
   ed: Edificio; nivel: string; offs: Record<string, OffsetApoyo>;
@@ -196,7 +198,7 @@ const claveMalla = (q: MallaPano) => `${q.h}|${q.malla?.sup ?? ""}|${q.malla?.in
 /** cm²/m de una malla «Ø8mm@.20» (para ordenarlas). */
 const asMalla = (t?: string): number => {
   const m = /Ø(.+)@(\d*\.?\d+)/.exec(t ?? "");
-  return m ? (Math.PI * ((DIAMETRO[m[1]] ?? 0.0095) * 100) ** 2) / 4 / parseFloat(m[2]) : 0;
+  return m ? areaBarra(m[1]) / parseFloat(m[2]) : 0;
 };
 
 /** Malla en dos direcciones de un paño macizo: la de la franja maciza que pasa por su centro; null si no hay ninguna. */
@@ -382,7 +384,7 @@ function dibujarFranja(L: Lienzo, f: ResultadoFranja, secciones: SeccionLosa[], 
     const pts: P2[] = [pt(x0, t), pt(x1, t)];
     if (b.gancho0) pts.unshift(pt(x0, t + pata));
     if (b.gancho1) pts.push(pt(x1, t + pata));
-    L.linea("acero_planta", "barra", pts, { grosor: DIAMETRO[b.d] ?? 0.0095, color: tinta(b) });
+    L.linea("acero_planta", "barra", pts, { grosor: grosorBarra(b.d), color: tinta(b) });
     if (!E.barrasPrevias) E.barras.push(cajaLocal(x0, t - 0.005, x1, t + 0.005));
   };
   // Huellas de los apoyos cercanos en coordenadas de la franja: [s0, q0, s1, q1], s a lo largo y q la transversal real

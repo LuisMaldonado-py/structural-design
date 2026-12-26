@@ -230,8 +230,8 @@ function PopoverMalla({ p, sec, r, editable, enLinea = false }: { p: PanelMuro; 
   const dV = p.d_malla_v ?? '3/8"', sV = p.s_malla_v ?? 20;
   const dH = p.d_malla_h ?? '3/8"', sH = p.s_malla_h ?? 20;
   const cort = p.cortinas ?? 2;
-  const rhoL = ((cort * (AREA_BARRA[dV] ?? 0.71)) / (p.t * sV)) * 100;
-  const rhoT = ((cort * (AREA_BARRA[dH] ?? 0.71)) / (p.t * sH)) * 100;
+  const rhoL = ((cort * (AREA_BARRA[dV] ?? AREA_BARRA['3/8"'])) / (p.t * sV)) * 100;
+  const rhoT = ((cort * (AREA_BARRA[dH] ?? AREA_BARRA['3/8"'])) / (p.t * sH)) * 100;
   return (
     // En CORTE va dentro de la tarjeta de corte (debajo de sus datos): así las dos ventanas nunca se montan
     <Envoltura enLinea={enLinea}>
@@ -1126,8 +1126,8 @@ function EditorSeccion({ sec, r }: { sec: SeccionMuro; r?: ResultadoMuro }) {
             const dV = p.d_malla_v ?? '3/8"', sV = p.s_malla_v ?? 20;
             const dH = p.d_malla_h ?? '3/8"', sH = p.s_malla_h ?? 20;
             const cort = p.cortinas ?? 2;
-            const rhoL = ((cort * (AREA_BARRA[dV] ?? 0.71)) / (p.t * sV)) * 100;
-            const rhoT = ((cort * (AREA_BARRA[dH] ?? 0.71)) / (p.t * sH)) * 100;
+            const rhoL = ((cort * (AREA_BARRA[dV] ?? AREA_BARRA['3/8"'])) / (p.t * sV)) * 100;
+            const rhoT = ((cort * (AREA_BARRA[dH] ?? AREA_BARRA['3/8"'])) / (p.t * sH)) * 100;
             const okL = rhoL >= 0.25 - 1e-4, okT = rhoT >= 0.25 - 1e-4;
             // En el alma (el tramo libre de bordes más largo): dentro del paño solo si cabe entre las dos cortinas de la
             // malla sin tapar sus barras; si no, afuera

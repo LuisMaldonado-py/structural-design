@@ -5,6 +5,7 @@
 //
 // En metros. El NPT del entrepiso de un muro es la cota de su nivel menos su altura de piso `hp` (en el primer piso, hp ya
 // descuenta `profundidad_base`): el mismo origen de sus elevaciones.
+import { diamBarra } from "../engine/aceros";
 import type { Edificio } from "../types/beamDTO";
 import type { ColumnaAlb, ColumnaPlantaAlb, MuroAlb, ResultadoAlbanileria } from "../types/albanileriaDTO";
 import type { ApoyoBase } from "./cimentacion";
@@ -20,7 +21,7 @@ const HOLGURA_COLUMNA = 0.003;
 
 export const esMuroAlb = (m: MuroAlb): boolean => m.material === "albanileria";
 /** Diámetro (cm) de una barra de albañilería («1/4"» incluido). */
-export const diametroAlb = (d: string): number => (d === '1/4"' ? 0.635 : diametroCm(d));
+export const diametroAlb = (d: string): number => diamBarra(d) || diametroCm(d);
 
 /** NPT del entrepiso de un muro (null si su nivel no está en el modelo). */
 export function nptMuro(ed: Edificio, m: MuroAlb): number | null {

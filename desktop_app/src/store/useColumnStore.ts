@@ -16,17 +16,14 @@ const CONFIG_INICIAL: ConfiguracionColumnas = {
   rho_max_recomendada: 0.04,
 };
 
-/** El diagrama con el Ø del ACI (por deformación unitaria) tiene código, pero aún no se ofrece. */
-export const CRITERIOS_ACI_COLUMNAS = false;
-
 /** Criterios fijos (ya no se eligen en Parámetros de columnas; un proyecto guardado puede traer otros): armado inicial
  *  desde ρ = 1 %, D/C radial, So y S cada 2.5 cm, viga de 0.50 m si no se conoce y sin confinar toda la altura. */
 const CRITERIOS_FIJOS_COLUMNAS = { rho_inicial: 0.01, criterio_dc: "RADIAL", paso_estribos: 2.5, h_viga_defecto: 0.5, confinar_toda: false } as const;
 
-/** Configuración que se usa: con los criterios fijos y sin el diagrama ACI mientras no esté disponible. */
+/** Configuración que se usa: con los criterios fijos y siempre el Ø de la E.060 (9.3.2.2, por carga axial). */
 export const configColumnasVigente = (c: ConfiguracionColumnas): ConfiguracionColumnas => {
   const f = { ...c, ...CRITERIOS_FIJOS_COLUMNAS, rho_max_recomendada: c.rho_max_recomendada ?? 0.04 };
-  return CRITERIOS_ACI_COLUMNAS ? f : { ...f, norma_diagrama: "E060" };
+  return { ...f, norma_diagrama: "E060" };
 };
 
 /** Estado a mostrar: la falta de refuerzo transversal va aparte de una falla de resistencia a flexocompresión. */

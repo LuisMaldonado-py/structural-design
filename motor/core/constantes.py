@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
 """Módulo Core: Constantes y Parámetros Normativos de E.060 / ACI 318."""
 
+# Varillas comerciales del Perú (NTP 341.031 / ASTM A615): área (cm²) y diámetro (cm) nominales. Única tabla del programa:
+# todos los módulos la leen y desktop_app/src/engine/aceros.ts es su copia (tests/test_aceros_unicos.py las compara). El
+# área de una barra siempre sale de aquí, nunca de π·d²/4.
 TABLA_ACEROS = {
-    '1/4"':   {'area': 0.317,  'diam': 0.635, 'nom': '1/4"'},
+    '1/4"':   {'area': 0.320,  'diam': 0.635, 'nom': '1/4"'},
     '3/8"':   {'area': 0.710,  'diam': 0.950, 'nom': '3/8"'},
+    '12mm':   {'area': 1.130,  'diam': 1.200, 'nom': '12mm'},
     '1/2"':   {'area': 1.290,  'diam': 1.270, 'nom': '1/2"'},
     '5/8"':   {'area': 1.990,  'diam': 1.588, 'nom': '5/8"'},
     '3/4"':   {'area': 2.840,  'diam': 1.905, 'nom': '3/4"'},

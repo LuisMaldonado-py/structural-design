@@ -21,7 +21,7 @@ export interface DatosLosas3D {
 type Losa = Edificio["losas"][number];
 const caja = (p: number[][]) => ({ x0: Math.min(...p.map((q) => q[0])), x1: Math.max(...p.map((q) => q[0])), y0: Math.min(...p.map((q) => q[1])), y1: Math.max(...p.map((q) => q[1])) });
 const rectangular = (p: number[][]) => p.length === 4 && new Set(p.map((q) => q[0].toFixed(3))).size === 2 && new Set(p.map((q) => q[1].toFixed(3))).size === 2;
-const dbM = (d: string) => (diamBarra(d.replace("Ø", "")) || (d.includes("6mm") ? 0.6 : d.includes("8mm") ? 0.8 : 0.953)) / 100;
+const dbM = (d: string) => (diamBarra(d.replace("Ø", "")) || diamBarra('3/8"')) / 100;
 
 /** Ejes de las viguetas entre dos bordes: a su separación y centradas en el paño. */
 export function ejesViguetas(t0: number, t1: number, sep: number): number[] {

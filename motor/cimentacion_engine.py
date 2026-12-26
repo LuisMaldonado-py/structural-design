@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .cimentacion.armado import TABLA_ACEROS, as_flexion, barras_por_capa, barras_viga, db_cm, ld_compresion, ld_gancho
+from .cimentacion.armado import D_ESTRIBO_VC, TABLA_ACEROS, as_flexion, barras_por_capa, barras_viga, db_cm, ld_compresion, ld_gancho
 from .cimentacion.cargas import CargaElemento, cargas_base, combinar, extremo_viga, nivel_base, placas_sin_fuerzas
 from .cimentacion.combinaciones import Combo, combinaciones
 from .cimentacion.fem import ErrorVolteo, ModeloFEM, analizar_componente
@@ -462,7 +462,7 @@ def _resultado_viga(comp: ComponenteFEM, vi: int, v: VigaFEM, ultimas: List[Comb
     orden = np.argsort(est, kind="stable")
     est = [round(est[k], 4) for k in orden]
     Mmax, Mmin, Vab, q_serv = ([lst[k] for k in orden] for lst in (Mmax, Mmin, Vab, q_serv))
-    d = v.h - 0.075 - 0.0095 - 0.01
+    d = v.h - 0.075 - D_ESTRIBO_VC / 100 - 0.01
     fc, fy = ctx.cfg.fc, ctx.cfg.fy
     mpos, mneg = max([0.0] + Mmax), min([0.0] + Mmin)
     as_min = (max(0.7 * math.sqrt(fc), 14.0 if ctx.cfg.criterios_aci else 0.0) / fy) * v.ancho * d * 1e4   # E.060 10.5.2 (+ACI)
@@ -500,7 +500,7 @@ def armar_viga(r: Dict[str, Any], v: VigaFEM, ctx: Contexto, flexion: Tuple[bool
                corridos: Tuple[Optional[str], Optional[str]] = (None, None)) -> None:
     """Corrido y bastones de cada cara (inferior con la envolvente positiva, superior con la negativa) en ``r``.
     ``corridos``: (inferior, superior) impuestos por la viga continua del eje."""
-    d = v.h - 0.075 - 0.0095 - 0.01
+    d = v.h - 0.075 - D_ESTRIBO_VC / 100 - 0.01
     fc, fy = ctx.cfg.fc, ctx.cfg.fy
     as_min = (max(0.7 * math.sqrt(fc), 14.0 if ctx.cfg.criterios_aci else 0.0) / fy) * v.ancho * d * 1e4   # E.060 10.5.2 (+ACI)
     L = math.hypot(v.b[0] - v.a[0], v.b[1] - v.a[1])
@@ -512,7 +512,7 @@ def armar_viga(r: Dict[str, Any], v: VigaFEM, ctx: Contexto, flexion: Tuple[bool
     estribos_viga(r, v, ctx)
 
 
-AV_ESTRIBO = 2 * 0.71                       # cm², estribo Ø3/8" de dos ramas
+AV_ESTRIBO = 2 * TABLA_ACEROS['3/8"']["area"]                       # cm², estribo Ø3/8" de dos ramas
 S_MIN_ESTRIBO, S_MAX_ESTRIBO = 0.10, 0.30   # m
 
 
@@ -521,7 +521,7 @@ def estribos_viga(r: Dict[str, Any], v: VigaFEM, ctx: Contexto) -> None:
     - corte: s ≤ Av/(Av/s), d/2 (d/4 si Vs > 1.1·√f'c·bw·d) y Av mín = máx(0.2·√f'c; 3.5)·bw·s/fy (E.060 11.5.5, 11.5.6.3);
     - acople entre zapatas: s ≤ menor dimensión, 30 cm y 16·db de la barra longitudinal más delgada (E.060 21.12.3.2).
     Falla si el corte pide menos de 10 cm."""
-    d = v.h - 0.075 - 0.0095 - 0.01
+    d = v.h - 0.075 - D_ESTRIBO_VC / 100 - 0.01
     fc, fy, bw = ctx.cfg.fc, ctx.cfg.fy, v.ancho * 100
     vs = r["vu"] / PHI_V - 0.53 * math.sqrt(fc) * 10 * v.ancho * d
     dbs = [db_cm(m.group(1)) for t in (r.get("armado_inf"), r.get("armado_sup"))
@@ -556,8 +556,8 @@ def acero_lateral(h: float, rec: float, fs: Optional[float] = None) -> Optional[
     None si no hace falta."""
     if h <= H_ACERO_LATERAL + 1e-9:
         return None
-    libre = h - 2 * (rec + 0.0095 + 0.0095)               # entre las barras superior e inferior (Ø3/4" típico)
-    s_max = s_max_lateral(fs, rec + 0.0095)               # Cc: recubrimiento + estribo Ø3/8"
+    libre = h - 2 * (rec + 2 * D_ESTRIBO_VC / 100)               # entre las barras superior e inferior (Ø3/4" típico)
+    s_max = s_max_lateral(fs, rec + D_ESTRIBO_VC / 100)               # Cc: recubrimiento + estribo Ø3/8"
     capas = max(1, math.ceil(libre / s_max - 1e-9) - 1)
     return {"capas": capas, "diametro": '3/8"', "s": round(libre / (capas + 1), 3), "texto": '2Ø3/8"', "s_max": round(s_max, 3),
             "fs": round(fs, 1) if fs else None}   # por capa

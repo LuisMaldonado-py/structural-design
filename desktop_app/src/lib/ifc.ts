@@ -8,6 +8,7 @@
 
 import { backend } from "../api/backend";
 import { recalcularCapacidad } from "../engine/capacidad";
+import { TABLA_ACEROS, varillaDeDb } from "../engine/aceros";
 import { useBeamStore } from "../store/useBeamStore";
 import { estadoColumna, useColumnStore } from "../store/useColumnStore";
 import type { Columna, Edificio, OffsetApoyo } from "../types/beamDTO";
@@ -131,7 +132,6 @@ function planoLosa(pts: P3[]): { origen: P3; normal: P3; ejeX: P3; perfil: [numb
 export interface ResumenIFC { contenido: string; elementos: number; barras: number; vigasArmadas: number; columnasArmadas: number }
 
 const kgfCm2APa = (v: number) => v * 98066.5;
-const DENSIDAD_ACERO = 7850;   // kg/m³
 
 interface PisoIFC { id: string; pl: string; elementos: string[]; elev: number }
 
@@ -424,7 +424,8 @@ export function generarIFC(ed: Edificio, refuerzo: Refuerzo3D[], offsets: Record
     const largo = pts.slice(1).reduce((s, p, k) => s + Math.hypot(p[0] - pts[k][0], p[1] - pts[k][1], p[2] - pts[k][2]), 0);
     const nombre = `${b.tipo === "estribo" ? "Estribo" : "Barra"} ${b.diametro || `Ø${(b.db * 100).toFixed(2)} cm`} - ${b.nombreElemento}`;
     const fy = fyPor.get(b.idElemento) ?? 4200;
-    const area = (Math.PI * b.db * b.db) / 4;
+    const nombreD = b.diametro.replace(/^Ø/, "").trim(), varilla = nombreD in TABLA_ACEROS ? nombreD : varillaDeDb(b.db * 100);
+    const { area: areaCm2, peso } = TABLA_ACEROS[varilla], area = areaCm2 / 1e4;
     const firma = pts.map((p) => p.map((v) => v.toFixed(3)).join(",")).join(";");
     const bar = w.add(`IFCREINFORCINGBAR('${guid("Barra", b.idElemento, firma)}',$,${txt(nombre)},$,$,${plOrigen},${representacion(pts, b.db, b.diametro)},${txt(`${b.idElemento}-${i}`)},` +
       `${txt(`fy = ${fy} kgf/cm²`)},${r(b.db)},${r(area)},${r(largo)},${b.tipo === "estribo" ? ".LIGATURE." : ".MAIN."},.TEXTURED.)`);
@@ -433,7 +434,7 @@ export function generarIFC(ed: Edificio, refuerzo: Refuerzo3D[], offsets: Record
     if (host) {
       porAnfitrion.set(host, [...(porAnfitrion.get(host) ?? []), bar]);
       const t = totalesAcero.get(host) ?? { kg: 0, m: 0 };
-      t.kg += largo * area * DENSIDAD_ACERO;
+      t.kg += largo * peso;
       t.m += largo;
       totalesAcero.set(host, t);
     } else {

@@ -6,6 +6,7 @@
 
 import { create } from "zustand";
 import { backend } from "../api/backend";
+import { areaBarra, varillaDeDb } from "../engine/aceros";
 import {
   CONFIG_ALBANILERIA_DEFECTO, esAlbanileria, type AjusteMuroAlb, type ClaseColumna, type ConfiguracionAlbanileria, type MuroAlb,
   type ParamsAlbanileria, type ResultadoAlbanileria,
@@ -63,7 +64,7 @@ export function direccionesAlbanileria(): ("X" | "Y")[] {
 function armadoColumnas(): ParamsAlbanileria["armado_columnas"] {
   const cs = useColumnStore.getState();
   return Object.fromEntries(Object.entries(cs.armado3d).filter(([id]) => cs.resumen[id]).map(([id, a]) => [id, {
-    As: Math.round(a.barras.reduce((s, [, , db]) => s + (Math.PI * db * db) / 4, 0) * 1000) / 1000,
+    As: Math.round(a.barras.reduce((s, [, , db]) => s + areaBarra(varillaDeDb(db)), 0) * 1000) / 1000,
     texto: cs.resumen[id].texto_acero, estribos: cs.resumen[id].estribos.replace(/^Estribos\s*/, ""),
   }]));
 }
