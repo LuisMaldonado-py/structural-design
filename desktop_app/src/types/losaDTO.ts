@@ -61,13 +61,19 @@ export interface ConfiguracionLosas {
   peso_vigas: boolean;
   f_cm: number;
   f_cv: number;
+  /** Carga viva alternada entre paños (E.060 8.9.2): las franjas llevan la envolvente de sus casos. */
+  alternancia?: boolean;
   diametros: string[];
   diametros_maciza: string[];
   considerar_4_3: boolean;
   momento_minimo_borde: boolean;
   /** Aligerada: extremo de viguetas sin losa que continúe, simplemente apoyado (lib/bordesLosa.ts). */
   extremos_apoyados: boolean;
-  /** Múltiplo de los largos de corte (m): 0.05 o 0.10. */
+  /** Cortes del diagrama o por coeficientes (ln/3, ln/5 y ln/7). */
+  criterio_corte?: "exacto" | "coeficientes";
+  /** Con coeficientes: alargar el corte donde el diagrama con que se diseña pide más. */
+  cortes_diagrama?: boolean;
+  /** Múltiplo de los largos de corte (m): 0.05 o 0.10; con coeficientes, siempre 0.10 (pasoCorte). */
   paso_corte?: number;
   temperatura: string;
   ancho_franja_maciza: number;
@@ -86,11 +92,14 @@ export interface ConfiguracionLosas {
 
 export const CONFIG_LOSAS_DEFECTO: ConfiguracionLosas = {
   fc: 210, fy: 4200, recubrimiento: 3, tam_malla: 0.4, mod_losa: 0.2, mod_transversal: 0.01, mod_viga: 0.5, mod_torsion_viga: 0.001,
-  mod_columna: 1, mod_muro: 1, peso_vigas: true, f_cm: 1.4, f_cv: 1.7, diametros: ['3/8"', '1/2"'], diametros_maciza: ["8mm", '3/8"', '1/2"'],
-  considerar_4_3: true, momento_minimo_borde: true, extremos_apoyados: true, paso_corte: 0.05, temperatura: 'Ø1/4"@.25', ancho_franja_maciza: 1,
+  mod_columna: 1, mod_muro: 1, peso_vigas: true, f_cm: 1.4, f_cv: 1.7, alternancia: false, diametros: ['3/8"', '1/2"'], diametros_maciza: ["8mm", '3/8"', '1/2"'],
+  considerar_4_3: true, momento_minimo_borde: true, extremos_apoyados: true, criterio_corte: "exacto", cortes_diagrama: false, paso_corte: 0.05, temperatura: 'Ø1/4"@.25', ancho_franja_maciza: 1,
   s_malla: 0.2, cuantia_inferior: 0.0012, cuantia_superior: 0.0006, malla_superior: "2s", luz_malla_igual: 4.5,
   cv_sostenida: 0.3, xi: 2, techo: false, elementos: "no_danables",
 };
+
+/** Múltiplo de los largos de corte (m): con coeficientes, siempre 10 cm. */
+export const pasoCorte = (c: ConfiguracionLosas): number => (c.criterio_corte === "coeficientes" ? 0.1 : c.paso_corte ?? 0.05);
 
 /** Peso propio del aligerado convencional (tonf/m²) por peralte en cm (E.020). */
 export const PESO_ALIGERADO: Record<number, number> = { 17: 0.28, 20: 0.30, 25: 0.35, 30: 0.42 };
@@ -165,6 +174,13 @@ export interface DeflexionTramo {
   ig: number; mcr_pos: number; mcr_neg: number; h_min: number; relacion_h: number;
 }
 
+/** Máximos y mínimos últimos de los casos de carga viva alternada, en las estaciones ``s`` del diagrama. */
+export interface EnvolventeTramo { Mmax: number[]; Mmin: number[]; Vmax: number[]; Vmin: number[] }
+
+/** Los diagramas con que se diseña: la envolvente o, sin alternancia, Mu y Vu. */
+export const diagramasDe = (t: { Mu: number[]; Vu: number[]; env?: EnvolventeTramo }): EnvolventeTramo =>
+  t.env ?? { Mmax: t.Mu, Mmin: t.Mu, Vmax: t.Vu, Vmin: t.Vu };
+
 export type TipoTramo = "interior" | "extremo_izq" | "extremo_der" | "simple" | "volado_izq" | "volado_der";
 
 export interface TramoFranja {
@@ -175,6 +191,8 @@ export interface TramoFranja {
   seccion: string; h: number; d: number;
   /** Diagramas por vigueta (o por metro de maciza): estaciones y Mu, Vu, Mcm, Mcv. */
   s: number[]; Mu: number[]; Vu: number[]; Mcm: number[]; Mcv: number[];
+  /** Con alternancia de carga viva (Mu y Vu son los de todos los paños cargados). */
+  env?: EnvolventeTramo;
   flexion: Partial<Record<"izq" | "centro" | "der", FlexionSeccion>>;
   corte: Partial<Record<"izq" | "der", CorteExtremo>>;
   deflexion: DeflexionTramo;
@@ -221,7 +239,7 @@ export type SitioChata = FlexionSeccion & { barras: string; baston: string; as_r
  *  ``sismico``: los del cap. 21 de los que salen (sin sismo, null). */
 export interface DisenoChata {
   b: number; h: number; d: number; caras: [number, number]; apoyos: { s0: number; s1: number }[];
-  s: number[]; Mu: number[]; Vu: number[];
+  s: number[]; Mu: number[]; Vu: number[]; env?: EnvolventeTramo;
   flexion: Partial<Record<"izq" | "centro" | "der", FlexionSeccion>>; corte: Record<"izq" | "der", CorteExtremo>;
   capacidad: Record<"sup" | "inf", [number, number][]>; capacidad_corte: [number, number, number][];
   sup: SitioChata; inf: SitioChata; sitios: Record<"sup_izq" | "sup_der" | "inf", SitioChata>;
@@ -284,6 +302,8 @@ export interface ResultadoLosas {
   avisos: string[];
   cargas: Record<"CM" | "CV", number>;
   combinacion: string;
+  /** Casos de carga viva alternada: los paños que la llevan en cada uno (la muerta va en todos). El primero, todos. */
+  alternancia?: { casos: { nombre: string; panos: string[] }[] };
   apoyos: { id: string; tipo: "viga" | "muro"; a: [number, number]; b: [number, number]; ancho: number }[];
   /** Acero de temperatura del aligerado: el mismo en todo el nivel, verificado con el hf de cada sección aligerada. */
   temperatura: { texto: string; as_col: number; s: number; cumple: boolean; secciones: TemperaturaSeccion[] } | null;

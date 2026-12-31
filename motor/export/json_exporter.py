@@ -107,6 +107,11 @@ class ExportadorJSONVigaContinua:
         """Cota y (m) del fondo de un tramo (las vigas se alinean por la cara superior)."""
         return self.H - t.h / 100.0
 
+    def _largo_corte(self, b: Dict[str, Any]) -> float:
+        """Longitud de corte (m) de una barra con sus ganchos; la inferior de una cartela, con su pendiente."""
+        extra = self.viga.largo_inclinado(b["x_inicio"], b["x_fin"]) if b["cara"] == "inf" else 0.0
+        return CalculadorCortesTeoricos.redondear_multiplo_05(b["x_fin"] - b["x_inicio"] + b["gancho_inicio"] + b["gancho_fin"] + extra)
+
     def tramo_en(self, x: float) -> TramoContinuo:
         """Tramo más cercano a la abscisa global x."""
         for t in self.viga.tramos:
@@ -194,6 +199,8 @@ class ExportadorJSONVigaContinua:
                     continue
                 pata = max(b[clave] for b in grupo)
                 punta = self.y_barra(grupo[0]) + signo * pata
+                if cara == "inf":
+                    punta += self.viga.subida_fondo(grupo[0]["x_" + extremo])
                 self._puntas[(cara, extremo)] = punta
                 # Si la pata inferior alcanza a la superior, va hacia el interior de todas ellas para no chocar
                 if cara == "inf" and ("sup", extremo) in self._puntas and punta >= self._puntas[("sup", extremo)] - HOLGURA_PATAS:
@@ -202,8 +209,7 @@ class ExportadorJSONVigaContinua:
                 for k, b in enumerate(grupo, start=desfase):
                     b["x_" + extremo] = _r(b["x_" + extremo] + sentido * k * paso)
                     b[clave] = pata
-                    b["longitud_total"] = CalculadorCortesTeoricos.redondear_multiplo_05(
-                        b["x_fin"] - b["x_inicio"] + b["gancho_inicio"] + b["gancho_fin"])
+                    b["longitud_total"] = self._largo_corte(b)
                     b["rotulo_texto"] = f"{b['cantidad']}Ø{b['diametro']} L={b['longitud_total']:.2f}m"
         self._anidar_ganchos_apoyos()
 
@@ -288,8 +294,7 @@ class ExportadorJSONVigaContinua:
                     # Corrido por el anidado: su profundidad no es la de diseño y no se acota (la del gancho vecino sí)
                     b["anidado_" + extremo] = True
                     b["x_" + extremo] = _r(cara0 + entra * pr_b)
-                    b["longitud_total"] = CalculadorCortesTeoricos.redondear_multiplo_05(
-                        b["x_fin"] - b["x_inicio"] + b["gancho_inicio"] + b["gancho_fin"])
+                    b["longitud_total"] = self._largo_corte(b)
                     b["rotulo_texto"] = f"{b['cantidad']}Ø{b['diametro']} L={b['longitud_total']:.2f}m"
                 self._puntas_ganchos_apoyo(grupo, extremo, t)
 
@@ -334,7 +339,9 @@ class ExportadorJSONVigaContinua:
                              else self._puntas_apoyo.get((barra["id_barra"], ext))) or y + signo * barra["gancho_" + ext]
         if barra["gancho_inicio"] > 0.0:
             puntos.append([_r(x0), _r(punta("inicio"))])
-        puntos.extend([[_r(x0), _r(y)], [_r(x1), _r(y)]])
+        # La inferior de una cartela va paralela a su fondo
+        trazo = self.viga.trazo_fondo(x0, x1) if barra["cara"] == "inf" else [(x0, 0.0), (x1, 0.0)]
+        puntos.extend([_r(x), _r(y + sube)] for x, sube in trazo)
         if barra["gancho_fin"] > 0.0:
             puntos.append([_r(x1), _r(punta("fin"))])
         return puntos
@@ -395,6 +402,14 @@ class ExportadorJSONVigaContinua:
                 "cota_peralte": {"y1": _r(yb), "y2": _r(self.H), "x": _r(t.x_inicio_global), "texto": f"{t.h / 100:.2f}"},
                 "refuerzo_inferior": self.res["tramos"][t.indice]["refuerzo_inferior"],
             })
+            if t.variable:      # cartela: peralte y ancho (cm) por abscisa; ``y_fondo`` y ``h_cm`` son los del mayor peralte
+                perfil = [[_r(t.x_inicio_global + float(x)), _r(float(h), 2), _r(float(b), 2)] for x, h, b in t.perfil]
+                hs = [float(h) for h in t.perfil[:, 1]]
+                salida[-1].update({
+                    "perfil": perfil, "seccion": f"{t.b:.0f}x{max(hs):.0f}/{min(hs):.0f}",
+                    "contorno": [[x, _r(self.H - h / 100.0)] for x, h, _ in perfil]
+                    + [[_r(t.x_fin_global), _r(self.H)], [_r(t.x_inicio_global), _r(self.H)]],
+                })
         return salida
 
     def cotas(self) -> Dict[str, List[Dict[str, Any]]]:
@@ -527,16 +542,25 @@ class ExportadorJSONVigaContinua:
             Av = est["n_ramas"] * TABLA_ACEROS[est["nom_est"]]["area"]
             xs_est = np.asarray(est["x_estribos_local"], dtype=float)
             phi_sup, phi_inf, phi_vn = [], [], []
+            hechos: Dict[tuple, Tuple[float, float]] = {}      # ϕMn (sup, inf) de cada juego de barras: pocos por tramo
             for xl in x_loc:
                 xg = t.x_inicio_global + xl
                 As_s, cap_s, db_s = self._as_en_x(xg, "sup")
                 As_i, cap_i, db_i = self._as_en_x(xg, "inf")
-                d_s = DisenoFlexion.peralte_efectivo(t.h, cfg.metodo_peralte_d, t.seccion.rec_libre, db_est, db_s,
-                                                     cap_s, cfg.d_practico_1capa, cfg.d_practico_2capas)
-                d_i = DisenoFlexion.peralte_efectivo(t.h, cfg.metodo_peralte_d, t.seccion.rec_libre, db_est, db_i,
-                                                     cap_i, cfg.d_practico_1capa, cfg.d_practico_2capas)
-                phi_sup.append(-flex.calcular_phiMn_exacto(As_s, d_s, As_i, t.h - d_i))
-                phi_inf.append(flex.calcular_phiMn_exacto(As_i, d_i, As_s, t.h - d_s))
+                Vc, Vs_max, d_corte, h = est["Vc"], est["Vs_max"], est["d_corte"], t.h
+                if t.variable:                       # cartela: la sección de cada punto
+                    flex.sec = t.seccion_en(float(xl))
+                    h, d_corte = flex.sec.h, min(flex.sec.d_sup, flex.sec.d_inf)
+                    Vc, Vs_max = (k * np.sqrt(t.materiales.fc) * flex.sec.b * d_corte / 1000.0 for k in (0.53, 2.1))
+                juego = (h, As_s, cap_s, db_s, As_i, cap_i, db_i)
+                if juego not in hechos:
+                    d_s = DisenoFlexion.peralte_efectivo(h, cfg.metodo_peralte_d, t.seccion.rec_libre, db_est, db_s,
+                                                         cap_s, cfg.d_practico_1capa, cfg.d_practico_2capas)
+                    d_i = DisenoFlexion.peralte_efectivo(h, cfg.metodo_peralte_d, t.seccion.rec_libre, db_est, db_i,
+                                                         cap_i, cfg.d_practico_1capa, cfg.d_practico_2capas)
+                    hechos[juego] = (-flex.calcular_phiMn_exacto(As_s, d_s, As_i, h - d_i), flex.calcular_phiMn_exacto(As_i, d_i, As_s, h - d_s))
+                phi_sup.append(hechos[juego][0])
+                phi_inf.append(hechos[juego][1])
                 # Toda la zona de estribos cerrados: Lo y hasta el último estribo a So (sin saltos en ϕVn al pasar 2h)
                 fin_conf = max(est["Lo"], 0.05 + est["n_conf"] * est["So"]) if est["Lo"] > 0.0 or est["n_conf"] > 0 else 0.0
                 if est["viga_chata"] or xs_est.size < 2:
@@ -549,8 +573,8 @@ class ExportadorJSONVigaContinua:
                     s_m = (est["So"] if est["n_conf"] > 0 and d_cara <= fin_conf + 1.0e-4
                            else est["S_trans"] if est.get("n_trans") and d_cara <= fin_trans + 1.0e-4 else est["Snc"])
                     s_cm = max(1.0, s_m * 100.0)
-                    Vs = min(est["Vs_max"], Av * t.materiales.fy * est["d_corte"] / s_cm / 1000.0)
-                phi_vn.append(PHI_CORTE * (est["Vc"] + Vs))
+                    Vs = min(Vs_max, Av * t.materiales.fy * d_corte / s_cm / 1000.0)
+                phi_vn.append(PHI_CORTE * (Vc + Vs))
             Vmax = t.interpolar(x_loc, "Vmax")
             Vmin = t.interpolar(x_loc, "Vmin")
             salida.append({
@@ -619,9 +643,9 @@ class ExportadorJSONVigaContinua:
             return [0.5 * (x_a + x_b)]
         return [x_a + (x_b - x_a) * k / (n - 1) for k in range(n)]
 
-    def _barras_en_seccion(self, t: TramoContinuo, xg: float, cara: str) -> List[Dict[str, Any]]:
+    def _barras_en_seccion(self, t: TramoContinuo, xg: float, cara: str, h_cm: Optional[float] = None) -> List[Dict[str, Any]]:
         """Coordenadas locales de las varillas de una cara en la abscisa global xg."""
-        b_m, h_m = t.b / 100.0, t.h / 100.0
+        b_m, h_m = t.b / 100.0, (h_cm or t.h) / 100.0
         rec_lat = (t.seccion.rec_libre + self._db_estribo(t)) / 100.0
         presentes = [b for b in self.barras if b["cara"] == cara and b["x_inicio"] - 1e-9 <= xg <= b["x_fin"] + 1e-9]
         corr = self.res["corridas"][cara]
@@ -656,17 +680,21 @@ class ExportadorJSONVigaContinua:
             est = tr["estribos"]
             b_m, h_m = t.b / 100.0, t.h / 100.0
             o = (t.seccion.rec_libre + self._db_estribo(t) / 2.0) / 100.0
-            x_lado = min(0.30, t.L_n / 8.0)
+            # En una cartela, los cortes de los extremos muestran la sección de la cara y la de la punta
+            x_lado = 0.05 if t.variable else min(0.30, t.L_n / 8.0)
             cortes = (("izq", x_lado), ("centro", tr["balancin"]["x_Mu_max"] if tr["balancin"]["requiere"] else t.L_n / 2.0),
                       ("der", t.L_n - x_lado))
             piel = est.get("refuerzo_piel") or {}
             for pos, xl in cortes:
                 xg = t.x_inicio_global + xl
-                varillas = self._barras_en_seccion(t, xg, "sup") + self._barras_en_seccion(t, xg, "inf")
+                h_cm = t.h if not t.variable else t.h_en(xl) if pos == "centro" else t.h_cara(pos)
+                h_m = h_cm / 100.0
+                varillas = self._barras_en_seccion(t, xg, "sup", h_cm) + self._barras_en_seccion(t, xg, "inf", h_cm)
                 if piel.get("requerido") and piel.get("barras_por_cara"):
                     n_p = int(piel["barras_por_cara"])
                     db_p = TABLA_ACEROS[piel["diametro"]]["diam"] / 100.0
-                    ys = [h_m * (k + 1) / (n_p + 1) for k in range(n_p)]
+                    # En una cartela, a altura fija bajo la cara superior: quedan las que caben en este corte
+                    ys = [y for y in (t.h / 100.0 * (k + 1) / (n_p + 1) - (t.h / 100.0 - h_m) for k in range(n_p)) if not t.variable or y > 0.08]
                     for xp in (o + self._db_estribo(t) / 200.0 + db_p / 2.0, b_m - o - self._db_estribo(t) / 200.0 - db_p / 2.0):
                         for yp in ys:
                             varillas.append({"x": _r(xp), "y": _r(yp), "r": _r(db_p / 2.0, 5), "diametro": piel["diametro"],
@@ -684,8 +712,6 @@ class ExportadorJSONVigaContinua:
                     "posicion": pos, "x_local": _r(xl), "x_global": _r(xg), "b": _r(b_m), "h": _r(h_m),
                     "contorno": [[0.0, 0.0], [_r(b_m), 0.0], [_r(b_m), _r(h_m)], [0.0, _r(h_m)]],
                     "estribo": [[_r(o), _r(o)], [_r(b_m - o), _r(o)], [_r(b_m - o), _r(h_m - o)], [_r(o), _r(h_m - o)], [_r(o), _r(o)]],
-                    "gancho_estribo": [[[_r(o), _r(h_m - o)], [_r(o + 0.06 * math.cos(math.radians(45))), _r(h_m - o - 0.06 * math.sin(math.radians(45)))]],
-                                       [[_r(o), _r(h_m - o)], [_r(o + 0.06 * math.sin(math.radians(45))), _r(h_m - o - 0.06 * math.cos(math.radians(45)))]]],
                     "varillas": varillas, "texto_superior": cuenta["sup"], "texto_inferior": cuenta["inf"],
                     "texto_estribo": est["texto"], "texto_piel": piel.get("texto", "No requerido"),
                 })

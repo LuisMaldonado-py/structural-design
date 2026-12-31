@@ -1,7 +1,7 @@
 // Piezas comunes de las vistas 3D (el edificio en Vista3D.tsx y el detalle de cada diseñador, como la escalera): cámara
-// como ETABS (perspectiva u ortográfica), encuadre, suelo grillado, paletas, luz y vista realista, acero coloreado por
-// diámetro y el visor (render bajo demanda, cubo de vistas y caja de sección). Una vista 3D nueva se arma con estas piezas
-// para que todas se vean y se manejen igual.
+// como ETABS (perspectiva u ortográfica), encuadre, suelo grillado, paletas, acero coloreado por diámetro y el visor
+// (render bajo demanda, cubo de vistas y caja de sección); la vista realista, en realista3d.ts. Una vista 3D nueva se arma
+// con estas piezas para que todas se vean y se manejen igual.
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
@@ -10,7 +10,7 @@ import type { Refuerzo3D } from "./armado3d";
 import { CajaSeccion } from "./cajaSeccion";
 import { colorBorde, colores3D, estilo3DEtabs, hexANumero, muroAlb3D, REALISTA_3D, type NumeroPaleta, type TablaColores } from "./colores";
 import { diametro3D } from "./coloresSeccion";
-import { texturaConcreto, uvMundo } from "./texturas3d";
+import type { Diente } from "./albanileria3d";
 
 export interface Paleta {
   fondo: number; columna: number; placaAlb: number; placaAlbBorde: number; placaConc: number; placaConcBorde: number;
@@ -128,40 +128,6 @@ export function paletaEfectiva(tema: "claro" | "oscuro", paleta: NumeroPaleta, p
 
 export const OPACIDAD_TRANSPARENTE = { columna: 0.45, muro: 0.38, losa: 0.3, viga: 0.6, vigaSec: 0.5, linea: 1, panel: 0.6, losaBarras: 0.5 };
 
-/** Material de cada malla del modelo extruido en la vista realista. */
-export type Material3D = "concreto" | "losa" | "cimiento" | "ladrillo";
-
-/** Luz de la vista: la de siempre o la realista (cielo y sol algo cálidos, relleno tenue), siempre hemisférica + direccional. */
-export const LUZ = {
-  app: { cielo: 0xffffff, suelo: 0xb0bac8, hemi: 1.35, sol: 0xffffff, iSol: 1.15, relleno: 0.55 },
-  realista: { cielo: 0xf3f6fb, suelo: 0x9a9389, hemi: 1.2, sol: 0xfff2e2, iSol: 1.55, relleno: 0.3 },
-};
-
-/**
- * Vista realista, como el estilo «Realista» de Revit: cada malla con material (concreto, losa, cimiento o ladrillo) pasa a
- * un material estándar con su color y su textura a escala real, sin transparencia ni aristas. Cada malla conserva un
- * material propio: el resaltado de la selección cambia su color.
- */
-export function aplicarRealista(g: THREE.Group, anisotropia: number) {
-  g.updateMatrixWorld(true);
-  const concreto = texturaConcreto(anisotropia);
-  g.traverse((o) => {
-    if ((o as THREE.LineSegments).isLineSegments && o.userData.esBorde) { o.visible = false; return; }
-    const m = o as THREE.Mesh, tipo = (o.userData.mat3d ?? o.parent?.userData.mat3d) as Material3D | undefined;
-    if (!m.isMesh || !tipo) return;
-    const viejo = m.material as THREE.MeshLambertMaterial, ladrillo = tipo === "ladrillo";
-    // El ladrillo ya trae su aparejo (realista) y sus UV; el concreto toma los suyos en metros
-    if (!ladrillo) uvMundo(m.geometry, m.matrixWorld);
-    const color = ladrillo ? 0xffffff : hexANumero(tipo === "cimiento" ? REALISTA_3D.cimiento : REALISTA_3D.concreto);
-    m.material = new THREE.MeshStandardMaterial({
-      color, map: ladrillo ? viejo.map : concreto, roughness: ladrillo ? 0.92 : 0.86, metalness: 0, side: viejo.side,
-      polygonOffset: viejo.polygonOffset, polygonOffsetFactor: viejo.polygonOffsetFactor, polygonOffsetUnits: viejo.polygonOffsetUnits,
-    });
-    viejo.dispose();
-    if (o.userData.colorBase !== undefined) o.userData.colorBase = color;
-  });
-}
-
 export function grupoArmado(refs: Refuerzo3D[], color?: number, metalico = false): THREE.Group {
   const g = new THREE.Group();
   const segs: [THREE.Vector3, THREE.Vector3, number, number][] = [];
@@ -211,15 +177,17 @@ export function armadoPorPiso(refs: Refuerzo3D[], color?: number, metalico = fal
   return g;
 }
 
-/** Con la caja de sección, los elementos cortados muestran su cara interior en vez de quedar huecos. */
-export function verInterior(obj: THREE.Object3D | null, activo: boolean) {
+/** Con la caja de sección (`planos`), los elementos cortados muestran su cara interior en vez de quedar huecos y dejan pasar
+ *  el sol por el corte; en la vista realista esa cara va llena, como un corte macizo (lib/realista3d.ts). */
+export function verInterior(obj: THREE.Object3D | null, planos: THREE.Plane[] | null) {
   obj?.traverse((o) => {
     const m = (o as THREE.Mesh).material as THREE.Material | undefined;
     if ((o as THREE.Mesh).isMesh && m && !(o as THREE.Mesh).userData.dobleCara) {
       // Sin caja vuelve a la cara con que se creó: las losas y paneles de doble cara se ven llenos desde abajo
       if (m.userData.ladoBase === undefined) m.userData.ladoBase = m.side;
-      const lado = activo ? THREE.DoubleSide : (m.userData.ladoBase as THREE.Side);
+      const lado = planos ? THREE.DoubleSide : (m.userData.ladoBase as THREE.Side);
       if (m.side !== lado) { m.side = lado; m.needsUpdate = true; }
+      if (m.userData.realista) { m.clippingPlanes = planos; m.clipShadows = !!planos; }
     }
   });
 }
@@ -264,24 +232,27 @@ export interface OpcionesVisor {
   alSoltarCaja?: () => void;
 }
 
+/** Capa del suelo de la vista realista (lib/realista3d.ts). */
+export const CAPA_PISO = 1;
+
 export function crearVisor(el: HTMLDivElement, op: OpcionesVisor): Visor3D {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(window.devicePixelRatio);
   el.appendChild(renderer.domElement);
   const scene = new THREE.Scene();
-  const cielo = new THREE.HemisphereLight(LUZ.app.cielo, LUZ.app.suelo, LUZ.app.hemi);
-  scene.add(cielo);
-  const sol = new THREE.DirectionalLight(LUZ.app.sol, LUZ.app.iSol);
-  sol.position.set(-24, -34, 46);
-  scene.add(sol);
-  const relleno = new THREE.DirectionalLight(0xffffff, LUZ.app.relleno);
-  relleno.position.set(28, 26, 20);
-  scene.add(relleno);
+  // Los colores, la intensidad y la posición los pone cada vista (lib/realista3d.ts: fijarAmbiente)
+  const cielo = new THREE.HemisphereLight(), sol = new THREE.DirectionalLight(), relleno = new THREE.DirectionalLight();
+  scene.add(cielo, sol, sol.target, relleno, relleno.target);
+  // Sombras de la vista realista: el sol no se mueve, así que se calculan solo al cambiar el modelo o la caja de sección;
+  // girar la cámara no las rehace
+  Object.assign(renderer.shadowMap, { enabled: true, type: THREE.PCFSoftShadowMap, autoUpdate: false });
+  renderer.localClippingEnabled = true;
   // Dos cámaras: perspectiva como ETABS u ortográfica; `camera` es la que está en uso
   const persp = new THREE.PerspectiveCamera(APERTURA_ETABS, 1, 0.05, 2000);
   const orto = new THREE.OrthographicCamera(-10, 10, 10, -10, -ALCANCE_ORTO, ALCANCE_ORTO);
   persp.up.set(0, 0, 1);
   orto.up.set(0, 0, 1);
+  [persp, orto, cielo, sol, relleno].forEach((q) => q.layers.enable(CAPA_PISO));
   let camera: Camara3D = leerOrtografica() ? orto : persp;
   const aspectoPanel = () => el.clientWidth / Math.max(1, el.clientHeight);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -376,8 +347,25 @@ export function crearVisor(el: HTMLDivElement, op: OpcionesVisor): Visor3D {
     pendientes -= 1;
     ultimaVista.copy(camera.matrixWorld);
     ultimaProy.copy(camera.projectionMatrix);
-    const conCaja = renderer.clippingPlanes.length > 0;
-    renderer.render(scene, camera);
+    const conCaja = renderer.clippingPlanes.length > 0, contacto = scene.userData.contacto as THREE.Object3D | null | undefined;
+    if (contacto) contacto.visible = !conCaja;   // es de la huella entera, no de lo que deja la caja
+    if (conCaja && scene.userData.pisoAparte) {
+      // El suelo de la vista realista no se corta con la caja: primero el fondo y él, y encima el modelo recortado
+      const { clippingPlanes: planos, shadowMap } = renderer, fondo = scene.background, sombras = shadowMap.needsUpdate;
+      Object.assign(renderer, { clippingPlanes: [] });
+      shadowMap.needsUpdate = false;
+      camera.layers.set(CAPA_PISO);
+      renderer.render(scene, camera);
+      Object.assign(renderer, { clippingPlanes: planos, autoClear: false });
+      shadowMap.needsUpdate = sombras;
+      camera.layers.set(0);
+      scene.background = null;
+      renderer.render(scene, camera);
+      scene.background = fondo;
+      renderer.autoClear = true;
+      camera.layers.enable(CAPA_PISO);
+      if (sombras) invalidar();
+    } else renderer.render(scene, camera);
     if (conCaja) {
       // El marco y las flechas no se recortan y van por delante del modelo
       const planos = renderer.clippingPlanes;
@@ -405,7 +393,7 @@ export function crearVisor(el: HTMLDivElement, op: OpcionesVisor): Visor3D {
   };
   const cajaMueve = (e: PointerEvent) => {
     if (!renderer.clippingPlanes.length) return;
-    if (cajaSec.arrastrando()) { cajaSec.arrastrar(ndc(e), camera); return; }
+    if (cajaSec.arrastrando()) { cajaSec.arrastrar(ndc(e), camera); renderer.shadowMap.needsUpdate = true; return; }
     if (!e.buttons) renderer.domElement.style.cursor = cajaSec.sobre(ndc(e), camera) ? "pointer" : "";
   };
   const cajaArriba = () => {
@@ -444,19 +432,9 @@ export function fijarCaja(v: Visor3D, caja: number[] | null, modelo: THREE.Objec
     v.renderer.clippingPlanes = [];
     v.renderer.domElement.style.cursor = "";
   }
-  verInterior(modelo, !!caja);
+  verInterior(modelo, caja ? v.caja.planos : null);
+  v.renderer.shadowMap.needsUpdate = true;
   v.invalidar();
-}
-
-/** Luz de la vista según sea realista o no. */
-export function fijarLuz(luces: Visor3D["luces"], realista: boolean): void {
-  const luz = LUZ[realista ? "realista" : "app"], { cielo, sol, relleno } = luces;
-  cielo.color.setHex(luz.cielo);
-  cielo.groundColor.setHex(luz.suelo);
-  cielo.intensity = luz.hemi;
-  sol.color.setHex(luz.sol);
-  sol.intensity = luz.iSol;
-  relleno.intensity = luz.relleno;
 }
 
 /** Perfil del plano XZ extruido a lo largo de Y (de y0 a y1): sólido con sus aristas, translúcido con `opacidad` < 1. Para
@@ -491,8 +469,68 @@ export function prismasPlanta(piezas: { contorno: [number, number][]; z0: number
   const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({
     color, transparent: !solido, opacity: opacidad, depthWrite: solido, polygonOffset: true, polygonOffsetFactor: polyOffset, polygonOffsetUnits: polyOffset,
   }));
-  const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 25), new THREE.LineBasicMaterial({ color: borde, transparent: true, opacity: solido ? 0.72 : 0.6 }));
+  const e = new THREE.LineSegments(aristasLosas(piezas.map((p) => ({ pts: p.contorno, z0: p.z0, z1: p.z1 }))), new THREE.LineBasicMaterial({ color: borde, transparent: true, opacity: solido ? 0.72 : 0.6 }));
   e.userData.esBorde = true;
   m.add(e);
   return m;
+}
+
+/** Los dientes de concreto de las columnas en sus muros de ladrillo, en una sola malla con su contorno escalonado. */
+export function mallaDientes(dientes: Diente[], color: number, opacidad: number, borde: number): THREE.Mesh | null {
+  if (!dientes.length) return null;
+  const pos: number[] = [], nor: number[] = [], lin: number[] = [], DENTRO = 0.01;   // arranca dentro de la columna
+  dientes.forEach(({ o, u, largo, ancho, z0, z1 }) => {
+    const n = [-u[1], u[0]], w = ancho / 2;
+    const p = (s: number, t: number, z: number) => [o[0] + u[0] * s + n[0] * t, o[1] + u[1] * s + n[1] * t, z];
+    const cara = (q: number[][], v: number[]) => [0, 1, 2, 0, 2, 3].forEach((i) => { pos.push(...q[i]); nor.push(...v); });
+    const a = -DENTRO, b = largo;
+    cara([p(a, -w, z0), p(b, -w, z0), p(b, -w, z1), p(a, -w, z1)], [-n[0], -n[1], 0]);
+    cara([p(b, w, z0), p(a, w, z0), p(a, w, z1), p(b, w, z1)], [n[0], n[1], 0]);
+    cara([p(b, -w, z0), p(b, w, z0), p(b, w, z1), p(b, -w, z1)], [u[0], u[1], 0]);
+    cara([p(a, -w, z1), p(b, -w, z1), p(b, w, z1), p(a, w, z1)], [0, 0, 1]);
+    cara([p(a, w, z0), p(b, w, z0), p(b, -w, z0), p(a, -w, z0)], [0, 0, -1]);
+    [-w, w].forEach((t) => lin.push(...p(0, t, z0), ...p(b, t, z0), ...p(b, t, z0), ...p(b, t, z1), ...p(b, t, z1), ...p(0, t, z1)));
+  });
+  const geo = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)).setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+  const solido = opacidad >= 1;
+  const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color, transparent: !solido, opacity: opacidad, depthWrite: solido, polygonOffset: true, polygonOffsetFactor: 0.5, polygonOffsetUnits: 0.5 }));
+  const e = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(lin, 3)), new THREE.LineBasicMaterial({ color: borde, transparent: true, opacity: solido ? 0.72 : 0.6 }));
+  e.userData.esBorde = true;
+  m.add(e);
+  return m;
+}
+
+/** Aristas de losas en planta (contorno entre z0 y z1) como una sola losa: sin las que comparten dos paños vecinos, que en
+ *  obra se vacían juntos. Un tramo de borde repetido en la misma recta y cota se anula; un canto vertical repetido, también. */
+export function aristasLosas(piezas: { pts: number[][]; z0: number; z1: number }[]): THREE.BufferGeometry {
+  const rectas = new Map<string, { d: number[]; o: number[]; z: number; t: [number, number][] }>(), cantos = new Map<string, { p: number[]; z0: number; z1: number; n: number }>();
+  const red = (v: number, q: number) => Math.round(v / q + 0.137);   // corrido: ninguna medida redonda cae en el límite
+  piezas.forEach(({ pts, z0, z1 }) => pts.forEach((p, i) => {
+    const q = pts[(i + 1) % pts.length], a = pts[(i - 1 + pts.length) % pts.length], L = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (L < 1e-4) return;
+    let d = [(q[0] - p[0]) / L, (q[1] - p[1]) / L];
+    if (d[0] < -1e-6 || (Math.abs(d[0]) <= 1e-6 && d[1] < 0)) d = [-d[0], -d[1]];
+    const w = p[1] * d[0] - p[0] * d[1], s = [p, q].map((k) => k[0] * d[0] + k[1] * d[1]).sort((x, y) => x - y) as [number, number];
+    [z0, z1].forEach((z) => {
+      const k = `${red(d[0], 0.002)}|${red(d[1], 0.002)}|${red(w, 0.01)}|${red(z, 0.004)}`, r = rectas.get(k);
+      if (r) r.t.push(s); else rectas.set(k, { d, o: [-d[1] * w, d[0] * w], z, t: [s] });
+    });
+    const giro = Math.abs((p[0] - a[0]) * (q[1] - p[1]) - (p[1] - a[1]) * (q[0] - p[0])) / (L * (Math.hypot(p[0] - a[0], p[1] - a[1]) || 1));
+    if (giro > 0.42) {   // quiebra más de 25°
+      const k = `${red(p[0], 0.01)}|${red(p[1], 0.01)}|${red(z0, 0.004)}|${red(z1, 0.004)}`, r = cantos.get(k);
+      if (r) r.n += 1; else cantos.set(k, { p, z0, z1, n: 1 });
+    }
+  }));
+  const v: number[] = [];
+  rectas.forEach(({ d, o, z, t }) => {
+    const cortes = t.flatMap(([a, b]) => [[a, 1], [b, -1]]).sort((x, y) => x[0] - y[0]);
+    let n = 0;
+    cortes.forEach(([s, k], i) => {
+      n += k;
+      const fin = cortes[i + 1]?.[0];
+      if (n === 1 && fin !== undefined && fin - s > 0.012) v.push(o[0] + d[0] * s, o[1] + d[1] * s, z, o[0] + d[0] * fin, o[1] + d[1] * fin, z);
+    });
+  });
+  cantos.forEach(({ p, z0, z1, n }) => { if (n === 1) v.push(p[0], p[1], z0, p[0], p[1], z1); });
+  return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(v, 3));
 }

@@ -2,6 +2,7 @@
 // Port fiel de motor/core/flexion.py (calcular_phiMn_exacto, peralte_efectivo) y de
 // cortes_teoricos.calcular_ld_e060. El diseño automático sigue a cargo de Python.
 
+import { esCartela, hEn, largoInclinado, seccionEn, subidaFondo, trazoBarra } from "./perfilViga";
 import type {
   SistemaEstructural,
   BarraDespiece, Cara, ConfiguracionArmado, CurvaTramo, EdicionBarra, EdicionEstribo, EstriboRender, PayloadDiseno, Verificacion,
@@ -220,9 +221,12 @@ function anidarGanchos(p: PayloadDiseno, barras: BarraDespiece[], ediciones: Rec
       if (!grupo.length) return;
       // Junto a un tramo chato, la pata típica de 15 cm, como DetalladorContinuo._igualar_patas
       const tramo = inicio ? p.tramos_render[0] : p.tramos_render[p.tramos_render.length - 1];
-      const chato = cfg.chatas_gravedad !== false && !!tramo && esTramoChato(tramo.h_cm, cfg.h_max_viga_chata);
+      const hCara = tramo ? hEn(tramo, inicio ? tramo.x_inicio : tramo.x_fin) : 0;
+      const chato = cfg.chatas_gravedad !== false && !!tramo && esTramoChato(hCara, cfg.h_max_viga_chata);
+      // Punta de una cartela: la pata cabe entre los recubrimientos (motor: _igualar_patas)
+      const pataChata = esCartela(tramo) ? Math.min(PATA_GANCHO_CHATA, Math.max(0.10, Math.floor((hCara - 2 * (tramo.rec_cm ?? 4)) / 5 + 1e-6) * 0.05)) : PATA_GANCHO_CHATA;
       const estandar = Math.max(...grupo.map((b) => ganchoDe(cfg, cara, dbMaxBarra(b, ediciones[b.id_barra]))));
-      const pata = chato ? Math.min(estandar, PATA_GANCHO_CHATA) : estandar;
+      const pata = chato ? Math.min(estandar, pataChata) : estandar;
       const g0 = grupo[0].geometria_svg;
       const punta = g0[inicio ? 1 : g0.length - 2][1] + (cara === "sup" ? -pata : pata);
       if (cara === "sup") puntaSup = punta;
@@ -232,7 +236,7 @@ function anidarGanchos(p: PayloadDiseno, barras: BarraDespiece[], ediciones: Rec
         const g = b.geometria_svg;
         if (inicio) { b.x_inicio = x; b.gancho_inicio = pata; g[0] = [x, punta]; g[1][0] = x; }
         else { b.x_fin = x; b.gancho_fin = pata; g[g.length - 1] = [x, punta]; g[g.length - 2][0] = x; }
-        b.longitud_total = redondear05(b.x_fin - b.x_inicio + b.gancho_inicio + b.gancho_fin);
+        b.longitud_total = redondear05(b.x_fin - b.x_inicio + b.gancho_inicio + b.gancho_fin + largoInclinado(p, b.cara, b.x_inicio, b.x_fin));
         b.rotulo_texto = b.rotulo_texto.replace(/ L=.*$/, ` L=${b.longitud_total.toFixed(2)}m`);
       });
     });
@@ -355,10 +359,12 @@ export function aplicarEdicion(b: BarraDespiece, e: EdicionBarra | undefined, p:
   const yBase = b.geometria_svg[b.gancho_inicio > 0 ? 1 : 0][1];
   const sentido = b.cara === "sup" ? -1 : 1;
   const geom: number[][] = [];
-  if (gIni > 0) geom.push([x0, yBase + sentido * gIni]);
-  geom.push([x0, yBase], [x1, yBase]);
-  if (gFin > 0) geom.push([x1, yBase + sentido * gFin]);
-  const longitud = redondear05(x1 - x0 + gIni + gFin);
+  // La inferior de una cartela sigue su fondo: la altura en el extremo nuevo sale de la del extremo original
+  const recto = trazoBarra(p, b.cara, x0, x1, b.cara === "inf" ? yBase - subidaFondo(p, b.x_inicio) + subidaFondo(p, x0) : yBase);
+  if (gIni > 0) geom.push([x0, recto[0][1] + sentido * gIni]);
+  geom.push(...recto);
+  if (gFin > 0) geom.push([x1, recto[recto.length - 1][1] + sentido * gFin]);
+  const longitud = redondear05(x1 - x0 + gIni + gFin + largoInclinado(p, b.cara, x0, x1));
   const txt = `${e.cantidad}Ø${e.diametro}` + (e.cantidad2 > 0 ? ` + ${e.cantidad2}Ø${e.diametro2}` : "");
   return {
     ...b, cantidad: e.cantidad, diametro: e.diametro, area, x_inicio: x0, x_fin: x1, capa: e.capa ?? b.capa,
@@ -372,6 +378,14 @@ export function aplicarEdicion(b: BarraDespiece, e: EdicionBarra | undefined, p:
     geometria_svg: geom,
     longitud_total: longitud, rotulo_texto: `${txt} L=${longitud.toFixed(2)}m`,
   };
+}
+
+/** Corte de una sección (d en cm; ϕVc y Vs máx en tonf): la de un punto de la cartela o la del tramo (`base`). */
+export function corteEn(p: PayloadDiseno, k: number, s: SeccionTramo, x: number, base: { d: number; phiVc: number; vsMax: number }): { d: number; phiVc: number; vsMax: number } {
+  const tr = p.tramos_render[k];
+  if (!esCartela(tr)) return base;
+  const q = seccionEn(s, tr, x), d = base.d - (s.h - q.h), raiz = (Math.sqrt(s.fc) * q.b * d) / 1000;
+  return { d, phiVc: PHI_CORTANTE * 0.53 * raiz, vsMax: 2.1 * raiz };
 }
 
 /** Demanda/capacidad de una barra en su sección más exigente. */
@@ -705,7 +719,7 @@ export function recalcularCapacidad(
   let dcCorte = 0;
   const curvas = p.curvas_analiticas.map((c) => {
     const k = c.tramo_idx;
-    const s = secciones[k];
+    const s = secciones[k], sTramo = s;
     const er = estribos[k];
     const ee = edicionesEstribos[k];
     const tr = p.tramos_render[k];
@@ -722,10 +736,10 @@ export function recalcularCapacidad(
     const vsMax = er?.viga_chata && cfg.viga_chata_sin_vc_estribos ? 0 : detEst?.Vs_max ?? (2.1 * Math.sqrt(s.fc) * s.b * dCorte) / 1000;
 
     // A' solo donde la sección lo exige (As > ρmáx·b·d), como el motor
-    const rM = rhoMax(s.fc, s.fy, cfg.sistema_estructural as SistemaEstructural) * s.b;
     /** ϕMn de una cara en x. Una barra de otra capa que recién empieza (con poco desarrollo) baja d de toda la cara; agregar
      *  acero no puede restar resistencia: se toma el mayor ϕMn contando la capa 1, luego hasta la 2 y hasta la 3. */
     const phiCara = (x: number, cara: Cara): number => {
+      const s = seccionEn(sTramo, tr, x), rM = rhoMax(s.fc, s.fy, cfg.sistema_estructural as SistemaEstructural) * s.b;
       const otra: Cara = cara === "sup" ? "inf" : "sup";
       const comp = asEnX(x, otra), dC = peralteEfectivo(cfg, s, comp.db, comp.capas);
       let mejor = 0;
@@ -743,9 +757,10 @@ export function recalcularCapacidad(
 
       if (ee && er && tr) {
         const pasoCm = Math.max(2, separacionEn(er, x, tr.x_inicio, tr.x_fin) * 100);
-        const vs = Math.min(vsMax, (Av * s.fy * dCorte) / pasoCm / 1000);
+        const q = corteEn(p, k, s, x, { d: dCorte, phiVc, vsMax });
+        const vs = Math.min(q.vsMax, (Av * s.fy * q.d) / pasoCm / 1000);
         sEst.push(pasoCm);
-        phiVn.push(phiVc + PHI_CORTANTE * vs);
+        phiVn.push(q.phiVc + PHI_CORTANTE * vs);
       } else {
         phiVn.push(c.phiVn[idx]);
       }
@@ -758,7 +773,8 @@ export function recalcularCapacidad(
       const porZona = !detEst?.viga_chata && detEst?.Vu_resto !== undefined && detEst?.phiVn_resto !== undefined;
       const zonas: [number, number][] = !porZona ? [[vuDis, Math.min(...phiVn)]]
         : [[detEst.Vu_resto, detEst.phiVn_resto], ...(detEst.n_conf > 0 ? [[vuDis, Math.min(phiVn[0], phiVn[phiVn.length - 1])] as [number, number]] : [])];
-      zonas.forEach(([vu, phi]) => { if (vu > 1e-3) dcCorte = Math.max(dcCorte, phi > 1e-6 ? vu / phi : 99); });
+      // Cartela: el motor ya da el punto más exigido de todo el tramo, con la sección de ese punto
+      (esCartela(tr) ? zonas.slice(0, 1) : zonas).forEach(([vu, phi]) => { if (vu > 1e-3) dcCorte = Math.max(dcCorte, phi > 1e-6 ? vu / phi : 99); });
     }
 
     return { ...c, phiMn_sup: phiSup, phiMn_inf: phiInf, phiVn, ...(sEst.length ? { s_estribos: sEst } : {}) };
@@ -781,7 +797,7 @@ export function recalcularCapacidad(
       const r = ratio(mu, phi);
       if (r > dc || (r === dc && Math.abs(mu) > muc)) { dc = r; xc = x; tc = c.tramo_idx; muc = Math.abs(mu); phic = Math.abs(phi); }
     }));
-    const s = secciones[tc] ?? secciones[0];
+    const s = seccionEn(secciones[tc] ?? secciones[0], p.tramos_render[tc], xc);
     const en = asEnX(xc, b.cara);
     const d = peralteEfectivo(cfg, s, en.db, en.capas);
     dcBarra[b.id_barra] = {
@@ -990,7 +1006,7 @@ export const Z_MAXIMO = 26;
 export function verificarFisuracionViga(p: PayloadDiseno, rec: Recalculo): { tramos: { tramo_idx: number; estimado: boolean; secciones: FisuracionSeccion[] }[]; cumple: boolean } {
   const secs = seccionesDePayload(p), cfg = p.viga.config;
   const tramos = rec.curvas.map((c) => {
-    const k = c.tramo_idx, s = secs[k], tr = p.tramos_render[k];
+    const k = c.tramo_idx, tr = p.tramos_render[k];
     const { estimado, mCM, mCV } = momentosServicio(tr, c);
     // Sin fuerzas por caso: Ms ≈ Mu/1.5 de la envolvente del análisis en la misma sección (la curva de diseño lleva los
     // mínimos k1 y k2, que no son demanda)
@@ -1011,6 +1027,7 @@ export function verificarFisuracionViga(p: PayloadDiseno, rec: Recalculo): { tra
       const As = en.reduce((a, b) => a + b.area, 0);
       if (As <= 0 || Ms <= 1e-6) return null;
       const dbMax = Math.max(...en.map((b) => diamBarra(b.diametro)));
+      const s = seccionEn(secs[k], tr, x);
       const d = peralteEfectivo(cfg, s, dbMax, Math.max(1, ...en.map((b) => b.capa)));
       const fs = ((Ms * 1e5) / (0.9 * d * As)) * 0.0980665;
       const dc = 10 * (s.rec_libre + s.db_estribo + dbMax / 2);
@@ -1041,17 +1058,22 @@ export function verificarDeflexionViga(p: PayloadDiseno, rec: Recalculo, casos: 
   const cfg = p.viga.config;
   const tramos: DeflexionTramo[] = rec.curvas.map((c) => {
     const k = c.tramo_idx;
-    const s = secs[k];
     const tr = p.tramos_render[k];
+    // Sección de referencia: la del empotramiento en un voladizo, la del centro en un vano (en una cartela cambian)
+    const izqLibre = p.apoyos_render[k]?.tipo === "libre", derLibre = p.apoyos_render[k + 1]?.tipo === "libre";
+    const s = seccionEn(secs[k], tr, izqLibre !== derLibre ? (izqLibre ? tr.x_fin : tr.x_inicio) : (tr.x_inicio + tr.x_fin) / 2);
     const Ln_cm = Math.max(50, (tr.x_fin - tr.x_inicio) * 100);
     const Ec = s.Ec || 15000 * Math.sqrt(s.fc);
     const n = (s.Es || 2e6) / Ec;
-    const Ig = (s.b * s.h ** 3) / 12;
     const fr = 2.0 * Math.sqrt(s.fc);
+    /** Inercia bruta (cm⁴) y momento de fisuración (tonf·m) en una abscisa. */
+    const bruta = (x: number) => { const q = seccionEn(secs[k], tr, x), I = (q.b * q.h ** 3) / 12; return { Ig: I, Mcr: (fr * I) / (q.h / 2) / 1e5 }; };
+    const Ig = (s.b * s.h ** 3) / 12;
     const Mcr = (fr * Ig) / (s.h / 2) / 1e5; // tonf-m
 
     /** Icr en una abscisa con la cara en tracción indicada; d' es el recubrimiento al acero comprimido. */
     const fisurada = (x: number, traccion: Cara) => {
+      const s = seccionEn(secs[k], tr, x);
       const en = (cara: Cara) => rec.barras.filter((b) => b.cara === cara && b.x_inicio - 1e-6 <= x && x <= b.x_fin + 1e-6);
       const area = (cara: Cara) => en(cara).reduce((a, b) => a + b.area, 0);
       const dDe = (cara: Cara) => peralteEfectivo(cfg, s, Math.max(1.27, ...en(cara).map((b) => diamBarra(b.diametro))), Math.max(1, ...en(cara).map((b) => b.capa)));
@@ -1061,6 +1083,7 @@ export function verificarDeflexionViga(p: PayloadDiseno, rec: Recalculo, casos: 
     };
     const xm = (tr.x_inicio + tr.x_fin) / 2;
     const f1 = fisurada(tr.x_inicio, "sup"), f2 = fisurada(tr.x_fin, "sup"), f3 = fisurada(xm, "inf");
+    const g1 = bruta(tr.x_inicio), g2 = bruta(tr.x_fin), g3 = bruta(xm);
 
     const { cm, cv, val, Ln, estimado, mEst, mCM, mCV } = momentosServicio(tr, c);
 
@@ -1069,7 +1092,7 @@ export function verificarDeflexionViga(p: PayloadDiseno, rec: Recalculo, casos: 
     /** Deflexión inmediata (cm) con CM + f·CV. Ie se evalúa con el momento de ese estado de carga. */
     const estado = (f: number) => {
       const Ma = mCM.a + f * mCV.a, Mb = mCM.b + f * mCV.b, Ms = mCM.s + f * mCV.s;
-      const Ie: [number, number, number] = [inerciaEfectiva(Ma, Mcr, Ig, f1.Icr), inerciaEfectiva(Mb, Mcr, Ig, f2.Icr), inerciaEfectiva(Ms, Mcr, Ig, f3.Icr)];
+      const Ie: [number, number, number] = [inerciaEfectiva(Ma, g1.Mcr, g1.Ig, f1.Icr), inerciaEfectiva(Mb, g2.Mcr, g2.Ig, f2.Icr), inerciaEfectiva(Ms, g3.Mcr, g3.Ig, f3.Icr)];
       const prom = continuo[0] && continuo[1] ? (Ie[0] + Ie[1] + 2 * Ie[2]) / 4
         : continuo[0] ? (Ie[0] + 2 * Ie[2]) / 3 : continuo[1] ? (Ie[1] + 2 * Ie[2]) / 3 : Ie[2];
       const Meq = Math.max(0, Ms - 0.1 * ((continuo[0] ? Ma : 0) + (continuo[1] ? Mb : 0))) * 1e5;
@@ -1093,13 +1116,18 @@ export function verificarDeflexionViga(p: PayloadDiseno, rec: Recalculo, casos: 
         ? (0.65 + 0.35 * f) * mEmp * ((Ln - r) / Ln) ** 2
         : Math.max(0, -val(cm!.M_min, xDe(r))) + f * Math.max(0, -val(cv!.M_min, xDe(r)));
       const Ie = inerciaEfectiva(M(0), Mcr, Ig, fEmp.Icr);
-      const EI = Ec * Ie;
+      // Cartela: la rigidez de cada punto, con su sección y su momento
+      const EIen = (r: number) => {
+        if (!esCartela(tr)) return Ec * Ie;
+        const x = tr.x_inicio + xDe(r), g = bruta(x);
+        return Ec * inerciaEfectiva(M(r), g.Mcr, g.Ig, fisurada(x, "sup").Icr);
+      };
       // θ y Δ acumulados (trapecios), en cm: M en kgf·cm, longitudes en cm
       const def = [0];
       let th = 0, d = 0;
       for (let i = 1; i <= N; i++) {
         const m0 = M((i - 1) * dr) * 1e5, m1 = M(i * dr) * 1e5, h = dr * 100;
-        const th1 = th + ((m0 + m1) / 2) * h / EI;
+        const th1 = th + ((m0 + m1) / 2) * h / EIen((i - 0.5) * dr);
         d += ((th + th1) / 2) * h;
         th = th1;
         def.push(d);

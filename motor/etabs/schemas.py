@@ -243,6 +243,9 @@ class TramoContinuoDTO:
     liberado_der: bool = False
     # Luz del elemento en el modelo, de nudo a nudo de ETABS (m); 0 = desconocida (se toma de eje a eje de los apoyos)
     L_modelo: float = 0.0
+    # Peralte variable (cartela): [[x, h, b], ...] con x (m) desde la cara izquierda y h, b en cm, lineal entre puntos y con la
+    # cara superior recta. ``h`` es entonces el mayor peralte y ``b`` el menor ancho del tramo. Vacío: sección constante
+    perfil: List[List[float]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.L_n <= 0.0:
@@ -366,7 +369,7 @@ class ColumnaDTO:
     seccion: str = ""
     fuerzas: Optional[Dict[str, List[float]]] = None
     # --- diseño de columnas (opcionales: los JSON anteriores siguen siendo válidos)
-    forma: str = "R"                     # "R", "C", "T", "L" (de ETABS); bx/by valen para "R"
+    forma: str = "R"                     # "R", "C", "T", "L" (de ETABS) o "P" (no típica: su `contorno`); bx/by valen para "R"
     dims: Dict[str, float] = field(default_factory=dict)   # cm, como app_column (T: bf, h, tf, bw, giro; L: bx, by, tx, ty, giro; C: D)
     fc: float = 0.0                      # kgf/cm², de ETABS (0: el de la configuración)
     fy: float = 0.0                      # kgf/cm²
@@ -375,6 +378,7 @@ class ColumnaDTO:
     # {"CM": {"inf": [P, V2, V3, T, M2, M3], "sup": [...]}, "CV": ..., "SX": ..., "SY": ...}
     fuerzas_casos: Dict[str, Dict[str, List[float]]] = field(default_factory=dict)
     h_viga: float = 0.0                  # m, peralte máximo de las vigas que llegan al nudo superior
+    z_sup: Optional[float] = None        # m, cota del extremo superior si no llega al nivel (None: el nivel)
     area: float = 0.0                    # m², área de la sección del modelo (0: bx·by); una L o T llega con su caja en bx, by
     # Solo para planos (modelo físico): centro real de la sección respecto al eje analítico (x, y), en m, por el punto
     # de inserción (cardinal point) y los desplazamientos de ETABS. El diseño sigue con x, y.
@@ -391,6 +395,13 @@ class ColumnaDTO:
     reacciones_base: List[Dict[str, List[float]]] = field(default_factory=list)
     # Fuerzas de su pie en el modelo base cuando `fuerzas_casos` trae los axiales de un modelo auxiliar
     casos_pie_base: Dict[str, Dict[str, List[float]]] = field(default_factory=dict)
+    # Forma «P» (sección no típica: trapecio, H, polígono…): vértices en cm, [según el eje 2, según el 3], antihorario y con
+    # el centro de su caja (bx, by) en (0, 0). Vacío en las demás
+    contorno: List[List[float]] = field(default_factory=list)
+
+    def altura_en(self, nivel: "NivelDTO") -> float:
+        """Altura (m) de la columna desde la base de su piso."""
+        return nivel.altura if self.z_sup is None else self.z_sup - (nivel.z - nivel.altura)
 
 
 @dataclass
@@ -461,6 +472,21 @@ class PlacaDTO:
     # pone un elemento por objeto, como ETABS
     paneles: List[List[float]] = field(default_factory=list)
     nu: float = 0.0                      # módulo de Poisson del material de ETABS (0: 0.2)
+    # Borde superior real si no llega al nivel (techo inclinado, parapeto): [[d, z], ...], d (m) desde (x1, y1) y z la cota
+    # absoluta (m). Vacío: hasta el nivel
+    tope: List[List[float]] = field(default_factory=list)
+
+    def altura_en(self, nivel: "NivelDTO") -> float:
+        """Altura media (m) del muro en su piso."""
+        if not self.tope:
+            return nivel.altura
+        L = self.tope[-1][0] - self.tope[0][0]
+        area = sum((b[0] - a[0]) * (a[1] + b[1]) / 2 for a, b in zip(self.tope, self.tope[1:]))
+        return (area / L if L > 1e-6 else self.tope[0][1]) - (nivel.z - nivel.altura)
+
+    def altura_max_en(self, nivel: "NivelDTO") -> float:
+        """Altura (m) del punto más alto del muro sobre la base de su piso."""
+        return max(z for _, z in self.tope) - (nivel.z - nivel.altura) if self.tope else nivel.altura
 
 
 @dataclass
@@ -543,6 +569,8 @@ class VigaAnaliticaDTO:
     fc: float = 0.0                      # kgf/cm², del material de ETABS (0: el de la configuración)
     Ec: float = 0.0                      # kgf/cm², del material de ETABS (0: 15000·√f'c)
     nu: float = 0.0                      # módulo de Poisson del material de ETABS (0: 0.2)
+    # Peralte variable: [[s, h, b], ...] con s (m) desde el nudo I y h, b en cm. ``h`` es el mayor. Vacío: constante
+    perfil: List[List[float]] = field(default_factory=list)
 
 
 @dataclass
@@ -695,7 +723,7 @@ class ConfiguracionCimentacion:
     paso_s: float = 0.025                # m, redondeo de espaciamientos
     contacto_min_sismo: float = 0.80     # NCh433 7.2.1
     tam_malla: float = 0.25              # m
-    criterios_aci: bool = True           # ACI 318: 14/fy en el As mín de vigas de cimentación y λs en el punzonamiento
+    criterios_aci: bool = True           # ACI 318: 14/fy en el As mín de vigas de cimentación
     incremento_sismo: bool = True        # 1.3·qadm con sismo (E.060 15.2.4)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -948,6 +976,7 @@ class ConfiguracionLosas:
     # Combinación de diseño (E.060 9.2.1)
     f_cm: float = 1.4
     f_cv: float = 1.7
+    alternancia: bool = False            # carga viva alternada entre paños (E.060 8.9.2): envolvente de sus casos
     # Armado
     diametros: List[str] = field(default_factory=lambda: ['3/8"', '1/2"'])
     diametros_maciza: List[str] = field(default_factory=lambda: ['8mm', '3/8"', '1/2"'])
@@ -960,7 +989,9 @@ class ConfiguracionLosas:
     considerar_4_3: bool = True          # E.060 10.5.3
     momento_minimo_borde: bool = True    # M⁻ ≥ wu·ln²/24 en los apoyos extremos (E.060 8.3.3)
     extremos_apoyados: bool = True       # aligerada: extremo de viguetas sin losa que continúe, simplemente apoyado (edge release)
-    paso_corte: float = 0.05             # m: los largos de corte de las barras, múltiplos de 5 cm (o de 10 cm)
+    criterio_corte: str = "exacto"       # "exacto" (del diagrama) | "coeficientes" (ln/3, ln/5, ln/7; losas/armado.py)
+    cortes_diagrama: bool = False        # coeficientes: alargar el corte donde el diagrama (o su envolvente) pide más
+    paso_corte: float = 0.05             # m (con coeficientes, siempre 0.10): los largos de corte de las barras, múltiplos de 5 cm (o de 10 cm)
     temperatura: str = 'Ø1/4"@.25'       # acero de temperatura de la aligerada (o 'Ø6mm@.25')
     ancho_franja_maciza: float = 1.0     # m
     # Deflexiones (E.060 9.6.2)

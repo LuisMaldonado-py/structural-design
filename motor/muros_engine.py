@@ -2,7 +2,7 @@
 
 - muros_del_edificio: piers del modelo (paños agrupados por nivel y etiqueta).
 - seccion_muro: sección de un pier con el armado automático.
-- proponer_muro: diseño inicial con las cargas (bordes, malla, estribos y grapas).
+- proponer_muro: armado de partida que cumple flexocompresión con las cargas.
 - disenar_muro: superficie P-M2-M3 (nominal = SAP «No phi», reducida E.060, probable 1.25fy), momento-curvatura y diseño E.060.
 - curva_mc: momento-curvatura para una P y un ángulo.
 - enviar_sap: dibuja la sección en el Section Designer de SAP2000.
@@ -18,7 +18,7 @@ from .etabs.schemas import EdificioDTO
 from .muros import (CargaMuro, DisenoMuro, MaterialesMuro, MomentoCurvatura, OpcionesArmado, OpcionesDisenoMuro, Panel,
                     SeccionMuro, seccion_desde_dict, seccion_desde_placas)
 from .muros.curvatura import N_PUNTOS_SAP
-from .muros.diseno import armar_detallado, proponer_armado, proponer_estribos
+from .muros.diseno import armar_detallado, estribos_de_partida, proponer_armado
 from .muros.seccion import DIAMETROS
 
 
@@ -55,14 +55,15 @@ def _altura_muro(ed: EdificioDTO, label: str) -> float:
     Es la misma en todos los pisos: la del muro completo, no la que queda sobre cada piso (con esa, αc subía en los
     pisos altos y Vc salía hasta un 51 % mayor). Va de la base del nivel más bajo al tope del más alto donde está.
     """
-    zs = {n.nombre: (n.z, n.altura) for n in ed.niveles}
+    zs = {n.nombre: n for n in ed.niveles}
     if not zs:
         return 15.0
-    niveles = {p.nivel for p in ed.placas if p.label == label}
-    tramos = [zs[n] for n in niveles if n in zs] if None not in niveles else list(zs.values())
+    # (base del piso, altura del muro en él): un muro que sigue el techo termina antes de su nivel
+    tramos = [(n.z - n.altura, p.altura_max_en(n)) for p in ed.placas if p.label == label
+              for n in ([zs[p.nivel]] if p.nivel in zs else ed.niveles if p.nivel is None else [])]
     if not tramos:
         return 15.0
-    return round(max(z for z, _ in tramos) - min(z - h for z, h in tramos), 3)
+    return round(max(z + h for z, h in tramos) - min(z for z, _ in tramos), 3)
 
 
 def fc_muro(ed: EdificioDTO, id_muro: str) -> Optional[float]:
@@ -93,9 +94,12 @@ def alturas_en_muro(ed: EdificioDTO, label: str, nivel: str) -> Dict[str, Any]:
             "continuo_desde_base": z0 <= base_edificio + 0.05}
 
 
-def _altura_piso(ed: EdificioDTO, nivel: str) -> Optional[float]:
-    """hu (m): altura del nivel, entre los apoyos laterales del muro (E.060 21.9.3.2)."""
-    return next((n.altura for n in ed.niveles if n.nombre == nivel), None)
+def _altura_piso(ed: EdificioDTO, nivel: str, label: str = "") -> Optional[float]:
+    """hu (m): altura del muro ``label`` en el nivel, entre sus apoyos laterales (E.060 21.9.3.2)."""
+    n = next((n for n in ed.niveles if n.nombre == nivel), None)
+    if n is None:
+        return None
+    return round(max((p.altura_max_en(n) for p in ed.placas if p.label == label and p.nivel in (None, nivel)), default=n.altura), 3)
 
 
 def _materiales(m: Optional[Dict[str, Any]]) -> MaterialesMuro:
@@ -105,13 +109,12 @@ def _materiales(m: Optional[Dict[str, Any]]) -> MaterialesMuro:
 
 
 def seccion_muro(ed: EdificioDTO, id_muro: str, armado: Optional[Dict[str, Any]] = None,
-                 angulo: Optional[float] = None, materiales: Optional[Dict[str, Any]] = None) -> SeccionMuro:
-    """Sección del pier armada; `angulo` = eje local 2 del pier en ETABS (sin dato: el del paño más largo).
-    El estribo de cada zona de borde es el más económico que cumple con estos materiales (proponer_estribos)."""
+                 angulo: Optional[float] = None) -> SeccionMuro:
+    """Sección del pier armada; `angulo` = eje local 2 del pier en ETABS (sin dato: el del paño más largo)."""
     nivel, label = id_muro.split("|", 1)
     placas = _placas_pier(ed, nivel, label)
     sec = seccion_desde_placas(placas, angulo=angulo, nombre=f"{label}_{nivel}")
-    return proponer_estribos(armar_detallado(sec, OpcionesArmado(**(armado or {}))), _materiales(materiales))
+    return estribos_de_partida(armar_detallado(sec, OpcionesArmado(**(armado or {}))))
 
 
 def vigas_perpendiculares(ed: EdificioDTO, id_muro: str, sec: SeccionMuro) -> List[Dict[str, Any]]:
@@ -168,26 +171,25 @@ def vigas_perpendiculares(ed: EdificioDTO, id_muro: str, sec: SeccionMuro) -> Li
 
 
 def seccion_libre(paneles: List[Dict[str, Any]], armado: Optional[Dict[str, Any]] = None,
-                  materiales: Optional[Dict[str, Any]] = None, nombre: str = "") -> SeccionMuro:
+                  nombre: str = "") -> SeccionMuro:
     """Sección dibujada en la app (sin ETABS): paños en cm ({id, x1, y1, x2, y2, t}) con armado automático, como un pier
-    importado: zonas de borde en los extremos y encuentros, malla entre ellas y el estribo más económico que cumple."""
+    importado: zonas de borde en los extremos y encuentros, malla entre ellas y los estribos de partida."""
     if not paneles:
         raise ValueError("La sección no tiene paños: dibuje al menos uno.")
     ps = [Panel(str(q["id"]), float(q["x1"]), float(q["y1"]), float(q["x2"]), float(q["y2"]), float(q["t"])) for q in paneles]
     if any(math.hypot(q.x2 - q.x1, q.y2 - q.y1) < 1.0 or q.t <= 0 for q in ps):
         raise ValueError("Cada paño necesita largo y espesor mayores que cero.")
     sec = SeccionMuro(ps, nombre=nombre)
-    return proponer_estribos(armar_detallado(sec, OpcionesArmado(**(armado or {}))), _materiales(materiales))
+    return estribos_de_partida(armar_detallado(sec, OpcionesArmado(**(armado or {}))))
 
 
 def proponer_muro(seccion: Dict[str, Any], materiales: Dict[str, Any], cargas: List[Dict[str, Any]],
-                  opciones: Optional[Dict[str, Any]] = None, armado: Optional[Dict[str, Any]] = None) -> SeccionMuro:
-    """Diseño inicial con las cargas (diseno.proponer_armado) sobre los paños de la sección: bordes, malla, estribos y
-    grapas. Descarta el armado anterior."""
+                  armado: Optional[Dict[str, Any]] = None) -> SeccionMuro:
+    """Armado de partida con las cargas (diseno.proponer_armado) sobre los paños de la sección: solo flexocompresión. Descarta
+    el armado anterior."""
     sec = seccion_desde_dict(seccion)
-    op = OpcionesDisenoMuro(**{k: v for k, v in (opciones or {}).items() if k in OpcionesDisenoMuro.__dataclass_fields__})
     arm = OpcionesArmado(**{k: v for k, v in (armado or {}).items() if k in OpcionesArmado.__dataclass_fields__})
-    return proponer_armado(sec, _materiales(materiales), cargas_desde_dicts(cargas), op, arm)
+    return proponer_armado(sec, _materiales(materiales), cargas_desde_dicts(cargas), arm)
 
 
 def geometria_seccion(seccion: Dict[str, Any]) -> Dict[str, Any]:

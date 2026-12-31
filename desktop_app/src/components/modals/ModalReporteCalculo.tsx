@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
-import { formatoCota, seccionTxt } from "../../lib/geometria";
+import { formatoCota } from "../../lib/geometria";
+import { esCartela, hEn, textoPeralte } from "../../engine/perfilViga";
 import { diamBarra } from "../../engine/aceros";
 import { bastonesDelTramo } from "../../engine/bastones";
 import { ldE060, nombreCasoDeflexion, peralteEfectivo, recalcularCapacidad, seccionesDePayload, separacionEstribo, verificarDeflexionViga, verificarFisuracionViga, verificarGanchos, Z_MAXIMO, type Recalculo } from "../../engine/capacidad";
@@ -8,7 +9,7 @@ import { useBeamStore, vigaDe, type DestinoMemoria } from "../../store/useBeamSt
 import type { EdicionBarra, EdicionEstribo, PayloadDiseno, PielTramo, SistemaEstructural, VigaEdificio } from "../../types/beamDTO";
 import type { LineaVerif } from "../../engine/bloquesTramo";
 import { filaFlexion, indicesFlexion } from "../../engine/bloquesTramo";
-import { FiguraDespiece, FiguraElevacion, FiguraMomento, FiguraTorsor, FiguraTresSecciones, textoEstribos } from "./FigurasMemoria";
+import { FiguraArmado, FiguraCortante, FiguraDespiece, FiguraFlexion, FiguraTorsion, FiguraTresSecciones, textoEstribos } from "./FigurasMemoria";
 import { calcularBloquesTramo } from "./ModalDisenoFlexionCorte";
 import { Ec, Encabezado, Estado, H2, H3, P, TablaMem, TablaParametros, Tex } from "./piezasMemoria";
 import { VentanaModal } from "./VentanaModal";
@@ -32,12 +33,17 @@ const SIN_TORSOR = "No disponible: el modelo se guardó sin el torsor. Diseñe d
 const nombreVigaMem = (v: VigaEdificio): string => (v.eje ? `Viga Eje ${v.eje}` : `Viga ${v.label}`);
 const idViga = (v: VigaEdificio): string => [nombreVigaMem(v), v.nivel].filter(Boolean).join(" · ");
 const idTramo = (v: VigaEdificio, k: number): string => [`${nombreVigaMem(v)}, tramo ${k + 1}`, v.nivel].filter(Boolean).join(" · ");
+/** Sección de un tramo: «.30x.60» o, en una cartela, «.30x.20/.70» (de izquierda a derecha). */
+const seccionTramo = (t: PayloadDiseno["tramos_render"][number]): string => `${formatoCota(t.b_cm / 100)}x${textoPeralte(t)}`;
 /** La viga entera con su sección si es la misma en todos los tramos («Viga Eje C · T1 · .30x.60»): igual en la memoria
  *  de todos los tramos y en la de todas las vigas. */
 const idVigaSec = (v: VigaEdificio, p?: PayloadDiseno): string => {
-  const secs = p ? [...new Set(seccionesDePayload(p).map((s) => seccionTxt(s.b / 100, s.h / 100)))] : [];
+  const secs = p ? [...new Set(p.tramos_render.map(seccionTramo))] : [];
   return [idViga(v), ...(secs.length === 1 ? secs : [])].join(" · ");
 };
+
+/** Peralte de un tramo en cm: «70» o, en una cartela, «20 a 70». */
+const peraltes = (t: PayloadDiseno["tramos_render"][number]): string => (esCartela(t) ? [...new Set([hEn(t, t.x_inicio), hEn(t, t.x_fin)])].join(" a ") : String(t.h_cm));
 
 /** Por qué un tramo de un pórtico de varios va solo por gravedad (null si no): voladizo, apoyado en vigas, chato o marcado. */
 function motivoTramoGravedad(p: PayloadDiseno, k: number, nTramos: number): string | null {
@@ -268,7 +274,8 @@ function TablasTramo({ bloque, sistema, parte, conD = true, estribos, n }: {
   const conZonas = conCapacidad && !cf.vigaChata;   // dentro y fuera de la zona de confinamiento, cada una con su título
   const diseno: ReactNode[][] = [
     ...(conZonas ? [[<i key="t">Zona de confinamiento</i>, "", ""]] : []),
-    [formula(conCapacidad ? "Vu de diseño (el mayor)" : `Vu de diseño (el mayor del análisis en ${cf.sinConf ? "el primer estribo" : "las caras"})`), "tonf", corte[iVu][g]],
+    [formula(conCapacidad ? "Vu de diseño (el mayor)" : `Vu de diseño (${cf.dCara ? `extremo ${g === 2 ? "izquierdo" : "derecho"}, el más exigido` : `el mayor del análisis en ${cf.sinConf ? "el primer estribo" : "las caras"}`})`), "tonf", corte[iVu][g]],
+    ...(cf.dCara ? [[formula("d"), "cm", cf.dCara.toFixed(1)]] : []),
     ...enConf.map((f): ReactNode[] => [f[0] === "s máx. en confinamiento" ? sMaxConf : formula(f[0]), f[1], valor(f)]),
     ...(conZonas && bloque.filasFuera.length ? [
       [<i key="t">Fuera de la zona de confinamiento</i>, "", ""],
@@ -341,7 +348,7 @@ function TramoCompleto({ p, bloque, sistema, estribos, conD }: { p: PayloadDisen
   return (
     <div className="mt-5">
       <h3 className="text-[15px] font-bold">
-        Tramo {bloque.k + 1} · {seccionTxt(bloque.b / 100, bloque.h / 100)} · L<sub>n</sub> = {n2(p.detallado!.tramos[bloque.k].L_n)} m
+        Tramo {bloque.k + 1} · {seccionTramo(p.tramos_render[bloque.k])} · L<sub>n</sub> = {n2(p.detallado!.tramos[bloque.k].L_n)} m
         {motivo ? <span className="font-normal"> · {motivo.toLowerCase()}, solo gravedad</span> : null}
       </h3>
       <TablasTramo bloque={bloque} sistema={sistema} parte="flexion" conD={conD} />
@@ -352,18 +359,20 @@ function TramoCompleto({ p, bloque, sistema, estribos, conD }: { p: PayloadDisen
 
 /** Torsión que se diseña (Tu > ϕT umbral), con los valores que da ETABS: propiedades, interacción con el corte, estribos y
  *  acero longitudinal. Si se desprecia, la memoria lo dice en una línea. `n`: primera tabla. */
-function SeccionTorsion({ t, Tu, TuCentro, n, nEstribo, sColocado, piel }: {
-  t: ResultadoTorsion; Tu: number; TuCentro: number; n: number; nEstribo: string; sColocado: { conf: number; resto: number };
+function SeccionTorsion({ t, Tu, TuCentro, seccion, n, nEstribo, sColocado, piel }: {
+  /** `seccion` (cartela): la del extremo que se informa, con un solo valor por fila. */
+  seccion: { b: number; h: number } | null; t: ResultadoTorsion; Tu: number; TuCentro: number; n: number; nEstribo: string; sColocado: { conf: number; resto: number };
   /** Acero de piel colocado en el tramo (el del diseño o el editado). */
   piel?: PielTramo | null;
 }) {
   const cm2m3 = (v: number) => (v * 100).toFixed(3);
   const sTxt = (s: number) => (Number.isFinite(s) ? n1(s) : "—");
-  const cols = (cara: string, centro: string) => [cara, centro];
+  const cols = (cara: string, centro: string) => (seccion ? [cara] : [cara, centro]);
+  const enSeccion = seccion ? ` en la sección ${formatoCota(seccion.b / 100)}x${formatoCota(seccion.h / 100)}` : "";
   const compat = t.compatibilidad && (t.TuDiseno < Tu - 1e-6 || t.TuCentroDiseno < TuCentro - 1e-6);
   return (
     <>
-      <TablaMem titulo={`Tabla ${n}. Propiedades para torsión`} cab={["Propiedad", "Unidad", "Valor"]} filas={([
+      <TablaMem titulo={`Tabla ${n}. Propiedades para torsión${enSeccion}`} cab={["Propiedad", "Unidad", "Valor"]} filas={([
         ["Acp = b·h", "cm²", n1(t.Acp)], ["Pcp = 2(b + h)", "cm", n1(t.Pcp)],
         ["Aoh, área al eje del estribo", "cm²", n1(t.Aoh)], ["Ao = 0.85·Aoh", "cm²", n1(t.Ao)], ["Ph, perímetro al eje del estribo", "cm", n1(t.Ph)],
       ] as ReactNode[][]).map(([c, ...r]) => [formula(c), ...r])} />
@@ -371,11 +380,12 @@ function SeccionTorsion({ t, Tu, TuCentro, n, nEstribo, sColocado, piel }: {
           ref_="E.060 11.6.1 y 11.6.2.2" />
       {/* La misma línea que cuando se desprecia, con «>»: fórmula y resultado */}
       <P>{fx("", `T_u = ${n2(Math.max(Tu, TuCentro))} > \\phi T_{umbral} = ${n2(t.umbral)}\\ \\text{tonf·m}`)}: se diseña por torsión
-        {compat ? <>, de compatibilidad, con {n2(t.TuDiseno)} tonf·m en las caras y {n2(t.TuCentroDiseno)} tonf·m fuera del confinamiento ({fx("", "\\le \\phi T_{cr}")})</>
+        {seccion ? <>{compat ? ", de compatibilidad" : ""}, con {n2(t.TuDiseno)} tonf·m{compat ? <> ({fx("", "\\le \\phi T_{cr}")})</> : null}</>
+          : compat ? <>, de compatibilidad, con {n2(t.TuDiseno)} tonf·m en las caras y {n2(t.TuCentroDiseno)} tonf·m fuera del confinamiento ({fx("", "\\le \\phi T_{cr}")})</>
           : <>, con {n2(Tu)} tonf·m en las caras y {n2(TuCentro)} tonf·m fuera del confinamiento</>}.</P>
       <Ec f={`\\sqrt{\\left(\\frac{V_u}{b\\,d}\\right)^2 + \\left(\\frac{T_u P_h}{1.7 A_{oh}^2}\\right)^2} = ${n2(t.vCombinado)} \\;${t.dc <= 1 ? "\\le" : ">"}\\; \\phi\\left(\\frac{V_c}{b\\,d} + 2.1\\sqrt{f'_c}\\right) = ${n2(t.vMaximo)}\\ \\text{kgf/cm}^2 \\quad (D/C = ${n2(t.dc)})`}
           ref_="Resistencia máxima de la sección (E.060 11.6.3.1)" />
-      <TablaMem titulo={`Tabla ${n + 1}. Estribos por corte y torsión`} cab={["Parámetro", "Unidad", ...cols("Caras", "Fuera de Lo")]} filas={([
+      <TablaMem titulo={`Tabla ${n + 1}. Estribos por corte y torsión`} cab={["Parámetro", "Unidad", ...cols(seccion ? "Valor" : "Caras", "Fuera de Lo")]} filas={([
         // At/s con el Tu actuante (3 decimales, aunque sea pequeño)
         ["At/s por rama = Tu/(2·ϕ·Ao·fy)", "cm²/m", ...cols(cm2m3(t.AtSCalc), cm2m3(t.AtSCalcCentro))],
         ["Av/s = Vs/(fy·d)", "cm²/m", ...cols(cm2m3(t.AvS), cm2m3(t.AvSCentro))],
@@ -388,7 +398,7 @@ function SeccionTorsion({ t, Tu, TuCentro, n, nEstribo, sColocado, piel }: {
         ["Al calculado = (At/s)·Ph", "cm²", n2(t.AlCalc)],
         ["Al mínimo", "cm²", n2(t.AlMin)],
         ["Al de diseño", "cm²", n2(t.AlDiseno)],
-        ["Excedente izq. / centro / der.", "cm²", t.excedentes.map(n2).join(" / ")],
+        [seccion ? "Excedente de flexión" : "Excedente izq. / centro / der.", "cm²", t.excedentes.map(n2).join(" / ")],
         ["Al neto = Al de diseño − menor excedente", "cm²", n2(t.AlNeto)],
         ["Distribución", "-", t.distribucion],
         ["Acero de piel colocado", "-", piel && piel.n > 0 ? `${piel.n}Ø${piel.diametro} c/cara` : "Sin piel"],
@@ -400,8 +410,8 @@ function SeccionTorsion({ t, Tu, TuCentro, n, nEstribo, sColocado, piel }: {
 // ---------------------------------------------------------------------------
 // Modo 1 · Memoria del tramo
 // ---------------------------------------------------------------------------
-function MemoriaTramo({ p, viga, k, sistema, bloque, deflexion, fisuracion }: {
-  p: PayloadDiseno; viga: VigaEdificio; k: number; sistema: SistemaEstructural; bloque: Bloque; deflexion?: ReturnType<typeof verificarDeflexionViga>["tramos"][number];
+function MemoriaTramo({ p, rec, viga, k, sistema, bloque, deflexion, fisuracion }: {
+  p: PayloadDiseno; rec: Recalculo; viga: VigaEdificio; k: number; sistema: SistemaEstructural; bloque: Bloque; deflexion?: ReturnType<typeof verificarDeflexionViga>["tramos"][number];
   fisuracion?: ReturnType<typeof verificarFisuracionViga>["tramos"][number];
 }) {
   const t = p.detallado!.tramos[k];
@@ -441,12 +451,12 @@ function MemoriaTramo({ p, viga, k, sistema, bloque, deflexion, fisuracion }: {
       : deflexion.continuo[0] ? "I_e = \\dfrac{I_{e1} + 2\\,I_{e3}}{3}" : deflexion.continuo[1] ? "I_e = \\dfrac{I_{e2} + 2\\,I_{e3}}{3}" : "I_e = I_{e3}";
   return (
     <>
-      <Encabezado elemento={ELEMENTO} detalle={`${idTramo(viga, k)} · ${seccionTxt(sec.b / 100, sec.h / 100)}`} />
+      <Encabezado elemento={ELEMENTO} detalle={`${idTramo(viga, k)} · ${seccionTramo(tramoRender)}`} />
 
       <H2>1. Datos del tramo</H2>
       <TablaParametros titulo={`Tabla ${tabla()}. Materiales y geometría`} filas={[
         ["b", `${sec.b} cm`, "Ancho de la viga"],
-        ["h", `${sec.h} cm`, "Peralte de la viga"],
+        ["h", `${peraltes(tramoRender)} cm`, esCartela(tramoRender) ? "Peralte de la viga, variable" : "Peralte de la viga"],
         ["r", `${sec.rec_libre.toFixed(1)} cm`, "Recubrimiento libre al estribo"],
         ...(d !== null ? [["d", `${n1(d)} cm`, "Peralte efectivo"] as [string, string, string]] : []),
         ["L_n", `${n2(t.L_n)} m`, "Luz libre, de cara a cara"],
@@ -454,12 +464,14 @@ function MemoriaTramo({ p, viga, k, sistema, bloque, deflexion, fisuracion }: {
         ["f_y", `${sec.fy} kgf/cm²`, "Fluencia del acero"],
         ["", sistemaCorto(sistema, motivoTramoGravedad(p, k, viga.viga.tramos.length)), `Sistema estructural, dirección ${viga.direccion}${sistema === "albanileria" && p.viga.config?.amplificar_albanileria !== false ? "; momentos × 1.25" : ""}`],
       ]} />
-      <FiguraElevacion p={p} k={k} n={++nFig} />
 
       <H2>2. Diseño por flexión</H2>
       <TablasTramo bloque={bloque} sistema={sistema} parte="flexion" conD={d === null} n={tabla()} />
+      <FiguraFlexion p={p} k={k} n={++nFig} />
+
       <H2>3. Diseño por cortante</H2>
       <TablasTramo bloque={bloque} sistema={sistema} parte="corte" estribos={estribos} n={tabla(conSismo(sistema) ? 2 : 1)} />
+      <FiguraCortante p={p} k={k} n={++nFig} rec={rec} />
 
       {suspensiones.length > 0 && <>
         <H2>{++nSec}. Refuerzo de suspensión</H2>
@@ -472,7 +484,8 @@ function MemoriaTramo({ p, viga, k, sistema, bloque, deflexion, fisuracion }: {
       <H2>{++nSec}. Torsión</H2>
       {!bloque.torsion ? <P><i>{SIN_TORSOR}</i></P>
         : torsionDiseno
-          ? <SeccionTorsion t={bloque.torsion} Tu={TuCaras} TuCentro={TuCentro} n={tabla(3)} nEstribo={nEstribo} sColocado={{ conf: cf.sCm, resto: cf.sncCm }} piel={p.estribos_render[k]?.piel} />
+          ? <><SeccionTorsion t={bloque.torsion} Tu={TuCaras} TuCentro={TuCentro} seccion={bloque.tuTorsion.seccion} n={tabla(3)} nEstribo={nEstribo} sColocado={{ conf: cf.sCm, resto: cf.sncCm }} piel={p.estribos_render[k]?.piel} />
+            <FiguraTorsion p={p} k={k} n={++nFig} rec={rec} /></>
           // Despreciable: una línea (Luis, M-07); las tablas y el torsor solo cuando se diseña por torsión
           : <P>{fx("", `T_u = ${n2(Math.max(TuCaras, TuCentro))} \\le \\phi T_{umbral} = ${n2(bloque.torsion.umbral)}\\ \\text{tonf·m}`)}: se desprecia (E.060 11.6.1).</P>}
 
@@ -522,11 +535,10 @@ function MemoriaTramo({ p, viga, k, sistema, bloque, deflexion, fisuracion }: {
       <H2>{++nSec}. Verificaciones</H2>
       <TablaVerificaciones lineas={bloque.resumen} n={tabla()} />
 
-      <H2>{++nSec}. Figuras</H2>
+      <H2>{++nSec}. Armado final</H2>
+      <FiguraArmado p={p} k={k} n={++nFig} />
       <FiguraTresSecciones p={p} k={k} n={++nFig}
                            estribo={(pos) => (er ? `Ø${er.diametro}@${formatoCota(pos === "centro" ? er.Snc : separacionEstribo(er, er.s1))}` : "")} />
-      <FiguraMomento p={p} k={k} n={++nFig} />
-      {torsionDiseno && <FiguraTorsor p={p} k={k} n={++nFig} umbral={bloque.torsion!.umbral} />}
       <FiguraDespiece p={p} k={k} n={++nFig} />
     </>
   );
@@ -544,7 +556,7 @@ function CuerpoViga({ p, viga, sistema, bloques }: { p: PayloadDiseno; viga: Vig
   const secs = seccionesDePayload(p);
   const valores = (f: (s: (typeof secs)[number]) => string) => [...new Set(secs.map(f))];
   const varios = (v: string[], desc: string) => (v.length > 1 ? `${desc}, según el tramo` : desc);
-  const bs = valores((s) => String(s.b)), hs = valores((s) => String(s.h)), rs = valores((s) => s.rec_libre.toFixed(1));
+  const bs = valores((s) => String(s.b)), hs = [...new Set(p.tramos_render.map(peraltes))], rs = valores((s) => s.rec_libre.toFixed(1));
   const fcs = valores((s) => String(s.fc)), fys = valores((s) => String(s.fy));
   // El peralte efectivo va en los datos si es el mismo en toda la viga; si no, en la tabla de flexión de cada tramo
   const ds = bloques.map(dComun);
@@ -620,17 +632,18 @@ export function ModalReporteCalculo() {
   const viga = vigaDe(s.edificio, id);
   const sistema = sistemaDeViga(s.config, s.edificio, viga);
   const edB = id ? s.ediciones[id] : undefined, edE = id ? s.edicionesEstribos[id] : undefined;
-  const p = useMemo(() => (pBase?.detallado ? payloadEditado(pBase, edB ?? {}, edE ?? {}) : undefined), [pBase, edB, edE]);
-  const bloques = useMemo(() => (pBase?.detallado
-    ? calcularBloquesTramo(pBase, recalcularCapacidad(pBase, edB ?? {}, edE ?? {}), edE ?? {}, Object.keys(edB ?? {}).length > 0, sistema)
-    : []), [pBase, edB, edE, sistema]);
+  const rec = useMemo(() => (pBase?.detallado ? recalcularCapacidad(pBase, edB ?? {}, edE ?? {}) : null), [pBase, edB, edE]);
+  const p = useMemo(() => (pBase && rec ? payloadEditado(pBase, edB ?? {}, edE ?? {}, rec) : undefined), [pBase, edB, edE, rec]);
+  const bloques = useMemo(() => (pBase && rec
+    ? calcularBloquesTramo(pBase, rec, edE ?? {}, Object.keys(edB ?? {}).length > 0, sistema)
+    : []), [pBase, rec, edB, edE, sistema]);
 
   const { disenarFaltantes } = s;
   useEffect(() => { if (destino.tipo === "todas") void disenarFaltantes(); }, [destino.tipo, disenarFaltantes]);
 
   const casosDef = id ? s.casosDeflexion[id] : undefined;
-  const deflexiones = useMemo(() => (pBase?.detallado ? verificarDeflexionViga(pBase, recalcularCapacidad(pBase, edB ?? {}, edE ?? {}), casosDef) : null), [pBase, edB, edE, casosDef]);
-  const fisuraciones = useMemo(() => (pBase?.detallado ? verificarFisuracionViga(pBase, recalcularCapacidad(pBase, edB ?? {}, edE ?? {})) : null), [pBase, edB, edE]);
+  const deflexiones = useMemo(() => (pBase && rec ? verificarDeflexionViga(pBase, rec, casosDef) : null), [pBase, rec, casosDef]);
+  const fisuraciones = useMemo(() => (pBase && rec ? verificarFisuracionViga(pBase, rec) : null), [pBase, rec]);
   const valor = destino.tipo === "todas" ? "todas" : destino.tipo === "viga" ? "viga" : `tramo:${destino.tramoIdx}`;
   const cambiar = (v: string) => {
     const d: DestinoMemoria = v === "todas" ? { tipo: "todas" } : v === "viga" ? { tipo: "viga" } : { tipo: "tramo", tramoIdx: Number(v.slice(6)) };
@@ -666,8 +679,8 @@ export function ModalReporteCalculo() {
         <div ref={hoja} className="sb-imprimible mx-auto select-text bg-white px-14 py-12 font-serif text-[13px] leading-[1.45] text-black shadow-md"
              style={{ zoom, width: ANCHO_HOJA }}>
           {destino.tipo === "viga" && p && viga && <MemoriaViga p={p} viga={viga} sistema={sistema} bloques={bloques} />}
-          {destino.tipo === "tramo" && p && viga && bloques[destino.tramoIdx] &&
-            <MemoriaTramo p={p} viga={viga} k={destino.tramoIdx} sistema={sistemaTramo(p.tramos_render[destino.tramoIdx], sistema)} bloque={bloques[destino.tramoIdx]} deflexion={deflexiones?.tramos[destino.tramoIdx]}
+          {destino.tipo === "tramo" && p && rec && viga && bloques[destino.tramoIdx] &&
+            <MemoriaTramo p={p} rec={rec} viga={viga} k={destino.tramoIdx} sistema={sistemaTramo(p.tramos_render[destino.tramoIdx], sistema)} bloque={bloques[destino.tramoIdx]} deflexion={deflexiones?.tramos[destino.tramoIdx]}
                           fisuracion={fisuraciones?.tramos[destino.tramoIdx]} />}
           {destino.tipo === "todas" && <MemoriaTodas />}
         </div>

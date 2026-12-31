@@ -28,10 +28,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
+from ...columnas.reconocer import reconocer_forma
 from .casos_memoria import (CASO_MODAL, NOMBRE_ENVOLVENTE_PROPIA, casos_espectrales, sin_sismo_vacio, clasificar_casos_memoria, envolvente_de_campo, etiquetas_casos,
                             lector_campo, lector_filas, nombres_caso,
                             series_memoria, servicio_de_casos)
-from .geometria_area import clasificar_area
+from .geometria_area import TOL_TOPE, borde_superior, clasificar_area
 from .modelo import (
     AreaModelo, BarraModelo, CargasModelo, CasoCarga, Combinacion,
     ExtruidoArea, ExtruidoFrame, FuerzasBarra, FuerzasModelo,
@@ -39,6 +40,7 @@ from .modelo import (
     NivelModelo, NudoModelo, PatronCarga, SeccionAreaModelo,
     SeccionFrameModelo, Vec, ZonaRigida
 )
+from .section_designer import METALICA, ContornoSD, LectorSD, contorno_cruz, contorno_trapecio
 
 # Envolvente de muros por pier (Results.PierForce con la combinación envolvente): desactivada; son ~7 s de ETABS en un
 # edificio grande. Las placas se diseñan con las fuerzas por caso (piers_casos), que se leen siempre.
@@ -103,6 +105,10 @@ class ExtractorEtabsCompleto:
         self.casos_columnas = {k: v for k, v in (casos_columnas or casos_asignados or {}).items() if v}
         self.advertencias: List[str] = []
         self.material_seccion_area: Dict[str, str] = {}   # sección de área → tipo de su material («albanileria»…)
+        self._tipos_material: Dict[str, int] = {}          # material → eMatType
+        self._fc_material: Dict[str, Optional[float]] = {}  # material → f'c
+        self._lector_sd: Optional[LectorSD] = None         # secciones del Section Designer, si el modelo tiene
+        self._cruces: Optional[Dict[str, Dict[str, Any]]] = None      # secciones «Concrete Cross», si el modelo tiene
 
     def leer_casos(self) -> Tuple[MetaModelo, CargasModelo]:
         """Lectura rápida (sin geometría) de metadatos, casos y combinaciones para elegir su uso."""
@@ -132,6 +138,7 @@ class ExtractorEtabsCompleto:
         # 4. Materiales y Secciones
         print("[4/8] Extrayendo materiales y secciones transversales...")
         materiales = self._extraer_materiales()
+        self._fc_material = {q.nombre: q.fc for q in materiales}
         secciones_frame = self._extraer_secciones_frame()
         secciones_area = self._extraer_secciones_area()
         print(f"      -> {len(materiales)} materiales, {len(secciones_frame)} secciones frame, {len(secciones_area)} secciones area.")
@@ -458,6 +465,9 @@ class ExtractorEtabsCompleto:
                 forma = "general"
                 tf = tw = 0.0
                 espejo2 = espejo3 = False
+                segmentos: List[List[float]] = []
+                contorno: List[Vec] = []
+                motivo = ""
 
                 # 8: Rectangular
                 if tipo_oapi == 8:
@@ -496,8 +506,31 @@ class ExtractorEtabsCompleto:
                             self.advertencias.append(f"Sección «{n}»: alma de espesor variable; se usa el promedio, {tw * 100:g} cm.")
                     except Exception:
                         pass
+                # 14: no prismática. Sus segmentos, si todas sus secciones extremas son rectangulares
+                elif tipo_oapi == 14:
+                    forma = "no_prismatica"
+                    try:
+                        segmentos, mat_name = self._segmentos_no_prismaticos(n)
+                    except Exception as e:
+                        self.advertencias.append(f"Sección «{n}»: no se pudieron leer sus segmentos ({e}).")
+                # Section Designer, trapezoidal y cruz (ETABS 20 no da el tipo de la trapezoidal: 0). Su contorno; si resulta
+                # rectangular o circular, como cualquiera
+                elif tipo_oapi in (13, 46, 38, 0):
+                    try:
+                        mat_name, leido = self._contorno_seccion(n, tipo_oapi)
+                        contorno, motivo = leido.contorno, leido.motivo
+                    except Exception as e:
+                        if tipo_oapi:
+                            self.advertencias.append(f"Sección «{n}»: no se pudo leer su geometría ({e}).")
+                    if contorno:
+                        forma, dims = reconocer_forma([[100 * u, 100 * v] for u, v in contorno])
+                        t3, t2 = (round(max(p[k] for p in contorno) - min(p[k] for p in contorno), 4) for k in (0, 1))
+                        if forma == "C":
+                            t3 = t2 = round(dims["D"] / 100, 4)
+                        forma = {"R": "rectangular", "C": "circular"}.get(forma, "poligonal")
+                        contorno = contorno if forma == "poligonal" else []
                 else:
-                    # Otros tipos (I, Section Designer, etc.)
+                    # Otros tipos (I, tubo, etc.)
                     try:
                         mat_name = str(self.m.PropFrame.GetMaterial(n, "")[0])
                     except Exception:
@@ -578,6 +611,8 @@ class ExtractorEtabsCompleto:
                     for ic in range(puntos_circ):
                         ang = 2.0 * math.pi * ic / puntos_circ
                         perfil_local.append([round(rad * math.cos(ang), 5), round(rad * math.sin(ang), 5)])
+                elif contorno:
+                    perfil_local = [list(p) for p in contorno]
                 else:
                     # Perfil por defecto
                     dt = 0.30
@@ -594,6 +629,9 @@ class ExtractorEtabsCompleto:
                     tw=tw,
                     espejo2=espejo2,
                     espejo3=espejo3,
+                    segmentos=segmentos,
+                    contorno=contorno,
+                    motivo_sin_medidas=motivo,
                     area=area,
                     I33=i33,
                     I22=i22,
@@ -609,6 +647,62 @@ class ExtractorEtabsCompleto:
             self.advertencias.append(f"Error extrayendo secciones frame: {e}")
 
         return secciones
+
+    def _contorno_seccion(self, nombre: str, tipo: int) -> Tuple[str, ContornoSD]:
+        """(material, contorno de concreto) de una sección del Section Designer (13), trapezoidal (46) o en cruz (38); con tipo 0,
+        el que ETABS no pudo dar, el de la trapezoidal o la cruz si es una de ellas."""
+        pf = self.m.PropFrame
+        if tipo in (0, 46):
+            r = pf.GetTrapezoidal(nombre, "", "", 0.0, 0.0, 0.0, 0, "", "")
+            if r[-1] == 0:
+                return str(r[1]), contorno_trapecio(*(float(v) for v in r[2:5]))
+        if tipo != 13:
+            if self._cruces is None:
+                self._cruces = {str(q.get("Name")): q for q in self._tabla("Frame Section Property Definitions - Concrete Cross") or []}
+            q = self._cruces.get(nombre)
+            return str(pf.GetMaterial(nombre, "")[0]), contorno_cruz(*(float(q[k]) for k in ("t3", "t2", "tf", "tw"))) if q else ContornoSD()
+        r = pf.GetSDSection(nombre, "", 0, [], [], 0, 0, "", "")
+        if r[-1] != 0:
+            return str(pf.GetMaterial(nombre, "")[0]), ContornoSD()
+        base = str(r[0])
+        if self._lector_sd is None:
+            self._lector_sd = LectorSD(self._tabla, self._es_concreto)
+        leido = self._lector_sd.leer(nombre, [int(c) for c in r[3] or ()])
+        if not leido.materiales:
+            return base, leido if leido.motivo or self._es_concreto(base) else ContornoSD(motivo=METALICA)
+        # El concreto es el de la forma dibujada; el material base solo sirve a ETABS para transformar la sección
+        fc = lambda n: self._fc_material.get(n) or math.inf   # noqa: E731
+        propio = min(leido.materiales, key=fc)
+        if len(leido.materiales) > 1:
+            self.advertencias.append(f"Sección «{nombre}»: tiene formas de distinto concreto; se usa el de menor f'c, «{propio}».")
+        elif leido.contorno and fc(propio) != fc(base):
+            self.advertencias.append(f"Sección «{nombre}»: su forma es de «{propio}» y su material base, «{base}»; se usa «{propio}».")
+        return propio, leido
+
+    def _es_concreto(self, material: str) -> bool:
+        """Solo descarta el acero estructural (eMatType 1): un material que no se pueda leer no quita la sección."""
+        if material not in self._tipos_material:
+            try:
+                self._tipos_material[material] = int(self.m.PropMaterial.GetMaterial(material, 0, 0, "", "")[0])
+            except Exception:
+                self._tipos_material[material] = 2
+        return self._tipos_material[material] != 1
+
+    def _segmentos_no_prismaticos(self, nombre: str) -> Tuple[List[List[float]], str]:
+        """(segmentos, material) de una sección no prismática, de I a J: [t3 inicio, t2 inicio, t3 fin, t2 fin, largo, tipo de
+        largo (1 relativo, 2 absoluto)]. Sin segmentos si alguna de sus secciones no es rectangular."""
+        r = self.m.PropFrame.GetNonPrismatic(nombre, 0, [], [], [], [], [], [], 0, "", "")
+        if not r or r[-1] != 0:
+            return [], ""
+        medidas: Dict[str, Tuple[float, float]] = {}
+        material = ""
+        for s in dict.fromkeys(list(r[1]) + list(r[2])):
+            if self.m.PropFrame.GetTypeOAPI(s, 0)[0] != 8:
+                return [], ""
+            q = self.m.PropFrame.GetRectangle(s, "", "", 0.0, 0.0, 0, "", "")
+            medidas[s] = (round(float(q[2]), 4), round(float(q[3]), 4))
+            material = material or str(q[1])
+        return [[*medidas[a], *medidas[b], round(float(L), 4), int(t)] for a, b, L, t in zip(r[1], r[2], r[3], r[4])], material
 
     def _extraer_secciones_area(self) -> List[SeccionAreaModelo]:
         secciones: List[SeccionAreaModelo] = []
@@ -861,9 +955,9 @@ class ExtractorEtabsCompleto:
                 off_j = [float(fr[14][i]), float(fr[16][i]), float(fr[18][i])]
 
                 # GetAllFrames no dice si los desplazamientos están en ejes locales ni el «Mirror about local 2» (que solo
-                # importa en los puntos laterales y en una L): se consulta solo en esas barras
+                # importa en los puntos laterales, en una L y en un contorno): se consulta solo en esas barras
                 espejo = False
-                if any(off_i) or any(off_j) or cardinals[i] in (1, 3, 4, 6, 7, 9) or (sec_obj is not None and sec_obj.forma == "L"):
+                if any(off_i) or any(off_j) or cardinals[i] in (1, 3, 4, 6, 7, 9) or (sec_obj is not None and (sec_obj.forma == "L" or bool(sec_obj.contorno))):
                     try:
                         ins = self.m.FrameObj.GetInsertionPoint(nom, 0, False, False, [], [], "")
                         espejo = bool(ins[1])
@@ -1034,6 +1128,7 @@ class ExtractorEtabsCompleto:
                 x2_val: Optional[float] = None
                 y2_val: Optional[float] = None
                 long_val: float = 0.0
+                tope: List[List[float]] = []
 
                 if tipo == "muro":
                     zmin = min(p[2] for p in poly)
@@ -1074,6 +1169,11 @@ class ExtractorEtabsCompleto:
                         [x2_val, y2_val, round(zmax, 4)],
                         [x1_val, y1_val, round(zmax, 4)],
                     ]
+
+                    # El polígono y el sólido son rectangulares; un borde superior inclinado o quebrado va aparte
+                    borde = borde_superior(poly, x1_val, y1_val, x2_val, y2_val)
+                    if any(abs(z - zmax) > TOL_TOPE for _, z in borde):
+                        tope = borde
 
                     # Sólido extruido de 8 vértices y 6 caras
                     h_esp = espesor / 2.0
@@ -1149,6 +1249,7 @@ class ExtractorEtabsCompleto:
                     x2=x2_val,
                     y2=y2_val,
                     longitud=long_val,
+                    tope=tope,
                     extruido=extruido,
                 ))
         except Exception as e:

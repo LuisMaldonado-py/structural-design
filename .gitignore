@@ -13,6 +13,7 @@
 # Motor Python: módulos que la app no usa (CLI antiguo, validación contra SAP2000, reporte suelto, visor de prueba)
 /motor/main.py
 /motor/muros/validar_sap.py
+/motor/columnas/validar_sap.py
 /motor/columnas/reporte.py
 /motor/etabs/oapi/visualizador.py
 __pycache__/
@@ -32,6 +33,7 @@ __pycache__/
 !/desktop_app/vite.config.ts
 !/desktop_app/scripts/
 /desktop_app/scripts/verificar_*.ts
+/desktop_app/scripts/probar_*.ts
 # Datos del modo navegador (se generan con «npm run snapshot»): fuera; solo el ícono
 /desktop_app/public/*
 !/desktop_app/public/icono.svg

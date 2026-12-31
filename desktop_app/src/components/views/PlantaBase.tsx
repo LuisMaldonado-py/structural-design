@@ -9,7 +9,7 @@ import { teclaParaVista } from "../modals/VentanaModal";
 import * as d3 from "d3";
 import { Loader2, MousePointer2, Trash2 } from "lucide-react";
 import { IcoCimientoCorrido, IcoVigaCim, IcoZapataAislada, IcoZapataRect } from "../ui/Iconos";
-import { ejeMuro, huellaCimiento, JUNTA_LINDERO } from "../../lib/cimientoAlb";
+import { ejeMuro, huellasCimientos, JUNTA_LINDERO, muroFisico } from "../../lib/cimientoAlb";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ajustarCursor, baseEdificio, clasificarZapata, columnasBase, huellaMuro, lineasGuia, murosBase, nudoPlacaEn, piezasVigaCimentacion, poligonoCaja,
@@ -19,7 +19,7 @@ import { extensionPlanta, fmt2, nombreCombo, repartirBordes, trazoMurosUnidos, u
 import { extensionZoom, seguirCentro, sinAutoscroll } from "../../lib/zoomSeguro";
 import {
   NOMBRE_MOSTRAR, NOMBRE_TIPO_ZAPATA, resultadoVigente, useCimentacionStore, vistaCim, zapataEn, type AccionMotor, type HerramientaCim, type MostrarCim,
-  type ExtremoVigaCim, type TipoZapata, type VigaCimentacion, type Zapata,
+  type ExtremoVigaCim, type TipoZapata, type VigaCimentacion, type Zapata, etiquetaElemento,
 } from "../../store/useCimentacionStore";
 import { useVistaPanel, ventanaActiva } from "../../store/vistaPanel";
 import type { ResultadoCimentacion } from "../../types/cimentacionDTO";
@@ -159,13 +159,16 @@ export function PlantaBase() {
 
   const columnas = useMemo(() => (ed ? columnasBase(ed, offsets) : []), [ed, offsets]);
   const muros = useMemo(() => (ed ? murosBase(ed) : []), [ed]);
-  const murosUnidos = useMemo(() => unirMuros(muros), [muros]);
+  const murosUnidos = useMemo(() => unirMuros(muros, [], columnas.map((q) => ({ nudo: [q.nx, q.ny], huella: q.huella }))), [muros, columnas]);
   const placas = useMemo(() => muros.filter((p) => p.material !== "albanileria"), [muros]);   // las que apoyan en zapatas
   const base = useMemo(() => (ed ? baseEdificio(ed) : { nivel: null, z: 0 }), [ed]);
   // Vigas de cimentación (cortadas en las caras de columnas y zapatas) y cimientos corridos (centrados o en el lindero)
   const piezasVigas = useMemo(() => vigas.map((v) => ({ v, piezas: piezasVigaCimentacion(v, columnas, zapatas, placas) })), [vigas, columnas, zapatas, placas]);
-  const huellasCim = useMemo(() => cimientos.map((m) => ({ m, ...huellaCimiento(m, m.cimiento!.b, albStore.linderos, Math.max((m.cimiento!.b - m.t) / 2, 0)) })),
-    [cimientos, albStore.linderos]);
+  const huellasCim = useMemo(() => {
+    const porId = new Map(columnas.map((q) => [q.c.id, q.huella]));
+    const hs = huellasCimientos(cimientos.map((m) => muroFisico(m, (id) => porId.get(id))), albStore.linderos, zapatas);
+    return cimientos.map((m) => ({ m, ...hs.get(m.id)! }));
+  }, [cimientos, albStore.linderos, columnas, zapatas]);
   // Lo que se mide (el edificio) y lo que se dibuja (más zapatas de borde, vigas de cimentación y cimientos corridos): los
   // ejes asoman de lo dibujado, sus burbujas y cotas van por fuera de ello y el encuadre lo abarca
   const extension = useMemo(() => {
@@ -743,7 +746,6 @@ function PanelSeleccion({ zapata, viga, res, onTipo, onLados, onQuitar }: {
 }
 
 /** Etiqueta de plano de una columna («T1-C3» → «C3») o placa. */
-const etiquetaElemento = (id: string) => id.replace(/^[^-]*-/, "");
 
 /** Cinta de la planta de la base: modelado, motor (Proponer, Verificar, Optimizar) y resultados a mostrar. */
 function CintaBase({ herramienta, setHerramienta, z, paso, calculando, ejecutar, hayResultado, vigente, mostrar, setMostrar, combos, combo, setCombo, sinColumnas,

@@ -21,6 +21,18 @@ ALTO = 21
 OTROS: Dict[str, int] = {"Ø": 22, "ø": 22, "°": 14, "²": 14, "³": 14, "Δ": 20, "φ": 20, "□": 22, "⊐": 22, "Ñ": 22, "ñ": 19}
 
 
+# Arial (membrete de las láminas): avance de cada carácter en 2048 por em, con las mayúsculas de 1466
+AVANCE_ARIAL: Dict[str, int] = {c: a for a, cs in {
+    1366: "ABEKPSVXYÁÉ&", 1479: "CDHNÑRUÚÜ", 1251: "FTZ", 1593: "GOQÓ", 569: "IÍ .,/;:", 1024: "J", 1139: "L0123456789#", 1706: "M",
+    1933: "W", 682: "-()", 819: "°", 727: '"', 391: "'"}.items() for c in cs}
+ALTO_ARIAL = 1466
+
+
+def ancho_arial(texto: str, h: float) -> float:
+    """Ancho del texto con mayúsculas de altura ``h`` en Arial."""
+    return sum(AVANCE_ARIAL.get(c, 1139) for c in texto) / ALTO_ARIAL * h
+
+
 def ancho_romans(texto: str, h: float, factor: float = 1.0) -> float:
     """Ancho del texto de altura ``h`` en ROMANS, con su factor de ancho. «%%C» cuenta como Ø; «%%U» no ocupa."""
     t = re.sub(r"%%[cC]", "Ø", texto).replace("%%U", "").replace("%%u", "")

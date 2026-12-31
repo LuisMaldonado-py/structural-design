@@ -65,10 +65,13 @@ export const hexANumero = (hex: string): number => parseInt(hex.slice(1), 16);
  *  haya elegido a mano. */
 export const muroAlb3D = (personal: Partial<TablaColores>, tema: TemaColor): string => personal.muroAlb ?? TRES_D[2][tema].muroAlb;
 
-/** Vista «Realista» del 3D (como el estilo de Revit), igual en los dos temas: concreto gris claro (losas incluidas),
- *  zapatas y cimientos algo más oscuros, ladrillo de arcilla con su mortero y acero gris metálico. */
+/** Vista «Realista» del 3D (como el estilo de Revit), la misma en los dos temas: concreto gris, zapatas y
+ *  cimientos más oscuros, arcilla de varios tonos de cocción con mortero claro, y acero gris metálico. `corte`: la cara
+ *  cortada por la caja de sección. */
 export const REALISTA_3D = {
-  concreto: "#cbc8c2", cimiento: "#a29e96", ladrillo: "#a4532f", mortero: "#bdb6aa", acero: "#9aa0a8",
+  concreto: "#c9c8c4", losa: "#cfcecb", sobrecimiento: "#bab8b3", cimiento: "#aaa7a1", mortero: "#c4bbab", acero: "#9aa0a8", borde: "#26282b",
+  arcilla: ["#c97a52", "#bf6d47", "#d18a61", "#b2613f", "#c57b58", "#a65a3c"],
+  corte: { concreto: "#8f8c86", ladrillo: "#a8553a" },
 } as const;
 
 /** Mezcla un color con otro: t = 0 deja el original, t = 1 el destino. */

@@ -18,6 +18,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
+
+from ..columnas.geometria import area_centroide
 from ..etabs.schemas import ColumnaDTO, EdificioDTO, PlacaDTO
 from .malla import _en_poligono
 
@@ -29,7 +32,7 @@ class CargaElemento:
     id: str                       # columna: id del DTO; placa: etiqueta del pier
     tipo: str                     # "columna" | "placa"
     huella: List[P2]
-    piezas: List[List[P2]]        # rectángulos que forman la huella (paneles de la placa)
+    piezas: List[List[P2]]        # polígonos convexos que forman la huella (paneles de la placa; alas y alma de una T o L)
     cx: float
     cy: float
     casos: Dict[str, List[float]] = field(default_factory=dict)   # caso → [Fx, Fy, Fz, Mx, My, Mz]
@@ -37,6 +40,8 @@ class CargaElemento:
     # Placa con las reacciones de los nudos de su base (muros discretizados en ETABS): cada nudo con su fuerza sobre la
     # cimentación por caso; el FEM y SAFE las aplican en su nudo, sin región rígida. `casos` es su resultante.
     nudos: List[Tuple[float, float, Dict[str, List[float]]]] = field(default_factory=list)
+    # Elementos que se tocan y trabajan como uno (``unir_contiguos``): los que lo forman; vacío si es uno solo
+    miembros: List["CargaElemento"] = field(default_factory=list)
 
     def caja(self) -> Tuple[float, float, float, float]:
         xs, ys = [p[0] for p in self.huella], [p[1] for p in self.huella]
@@ -60,7 +65,15 @@ def rectangulo(cx: float, cy: float, a: float, b: float, angulo: float = 0.0) ->
     return [(cx + c * x - s * y, cy + s * x + c * y) for x, y in ((-a / 2, -b / 2), (a / 2, -b / 2), (a / 2, b / 2), (-a / 2, b / 2))]
 
 
+def _en_planta(c: ColumnaDTO, u: float, w: float) -> P2:
+    """(u, w) en los ejes 2 y 3 de la columna → vector en globales."""
+    k, s = math.cos(math.radians(c.angulo)), math.sin(math.radians(c.angulo))
+    return k * u - s * w, s * u + k * w
+
+
 def huella_columna(c: ColumnaDTO) -> List[P2]:
+    if c.forma == "P" and len(c.contorno) >= 3:
+        return [(c.x + c.dx_fisico + dx, c.y + c.dy_fisico + dy) for dx, dy in (_en_planta(c, u / 100, w / 100) for u, w in c.contorno)]
     return rectangulo(c.x + c.dx_fisico, c.y + c.dy_fisico, c.bx, c.by, c.angulo)
 
 
@@ -88,14 +101,110 @@ def centroide(piezas: Sequence[Sequence[P2]]) -> P2:
     return (sx / A, sy / A) if abs(A) > 1e-12 else tuple(piezas[0][0])  # type: ignore[return-value]
 
 
+def piezas_convexas(pol: Sequence[P2], tol: float = 1e-6) -> List[List[P2]]:
+    """La sección en piezas convexas (la región rígida y el recorte de la malla suponen polígonos convexos). Una convexa
+    queda igual; una T, L o + de lados perpendiculares, en franjas rectangulares entre sus quiebres, en sus propios ejes; con
+    lados inclinados, las franjas son trapecios."""
+    p = [(float(x), float(y)) for x, y in pol]
+    n = len(p)
+    cruces = [(p[i][0] - p[i - 1][0]) * (p[(i + 1) % n][1] - p[i][1]) - (p[i][1] - p[i - 1][1]) * (p[(i + 1) % n][0] - p[i][0]) for i in range(n)]
+    if all(c >= -tol for c in cruces) or all(c <= tol for c in cruces):
+        return [p]
+    (x0, y0), (x1, y1) = max(zip(p, p[1:] + p[:1]), key=lambda ab: math.dist(*ab))
+    ang = math.atan2(y1 - y0, x1 - x0)
+    c, s = math.cos(ang), math.sin(ang)
+    loc = [(c * (x - x0) + s * (y - y0), -s * (x - x0) + c * (y - y0)) for x, y in p]
+    vs: List[float] = []
+    for v in sorted(q[1] for q in loc):
+        if not vs or v - vs[-1] > 1e-4:
+            vs.append(v)
+    lados = list(zip(loc, loc[1:] + loc[:1]))
+    rectos = all(min(abs(a[0] - b[0]), abs(a[1] - b[1])) < 2e-3 for a, b in lados)
+
+    def en(a: P2, b: P2, v: float) -> float:
+        return a[0] + (b[0] - a[0]) * (min(max(v, min(a[1], b[1])), max(a[1], b[1])) - a[1]) / (b[1] - a[1])
+    piezas: List[List[P2]] = []
+    for v0, v1 in zip(vs, vs[1:]):
+        vm = (v0 + v1) / 2
+        # Cada lado que cruza la franja: su u al medio, abajo y arriba (la misma si todos son perpendiculares)
+        us = sorted((en(a, b, vm), *(en(a, b, vm if rectos else v) for v in (v0, v1))) for a, b in lados if (a[1] - vm) * (b[1] - vm) < 0)
+        for (_, a0, a1), (_, b0, b1) in zip(us[::2], us[1::2]):
+            q = [(x0 + c * u - s * v, y0 + s * u + c * v) for u, v in ((a0, v0), (b0, v0), (b1, v1), (a1, v1))]
+            piezas.append([p for i, p in enumerate(q) if math.dist(p, q[i - 1]) > tol])          # un triángulo, sin el vértice repetido
+    return piezas
+
+
+def _se_tocan(a: Sequence[P2], b: Sequence[P2], tol: float) -> bool:
+    """Dos polígonos convexos que se solapan o quedan a menos de ``tol`` (ejes separadores)."""
+    for pol in (a, b):
+        for (x1, y1), (x2, y2) in zip(pol, list(pol[1:]) + [pol[0]]):
+            L = math.hypot(x2 - x1, y2 - y1)
+            if L < 1e-9:
+                continue
+            nx, ny = (y2 - y1) / L, -(x2 - x1) / L
+            pa, pb = [x * nx + y * ny for x, y in a], [x * nx + y * ny for x, y in b]
+            if max(pa) < min(pb) - tol or max(pb) < min(pa) - tol:
+                return False
+    return True
+
+
+def unir_contiguos(cargas: Dict[str, CargaElemento], tol: float = 1e-3) -> Dict[str, CargaElemento]:
+    """Columnas y muros que se tocan como un solo elemento: en obra son una pieza (un muro sin pier pegado a otro que sí lo
+    tiene, dos piers que forman una L, una columna en la punta de una placa). Una sola región rígida y una sola sección
+    crítica; por separado, sus perímetros se solapan y cada uno lleva la carga del otro. Cada carga sigue en su nudo.
+    El conjunto lleva el id de su mayor placa (o elemento)."""
+    els = list(cargas.values())
+    grupo = list(range(len(els)))
+    for i, a in enumerate(els):
+        for j in range(i):
+            b, (ka, kb) = els[j], (a.caja(), els[j].caja())
+            if grupo[i] == grupo[j] or ka[0] > kb[2] + tol or kb[0] > ka[2] + tol or ka[1] > kb[3] + tol or kb[1] > ka[3] + tol:
+                continue
+            if any(_se_tocan(p, q, tol) for p in a.piezas for q in b.piezas):
+                viejo, nuevo = grupo[i], grupo[j]
+                grupo = [nuevo if g == viejo else g for g in grupo]
+    out: Dict[str, CargaElemento] = {}
+    for g in dict.fromkeys(grupo):
+        ms = [e for e, k in zip(els, grupo) if k == g]
+        if len(ms) == 1:
+            out[ms[0].id] = ms[0]
+            continue
+        ppal = max(ms, key=lambda e: (e.tipo == "placa", sum(abs(area_y_centroide(p)[0]) for p in e.piezas)))
+        piezas = [p for e in ms for p in e.piezas]
+        cx, cy = centroide([p if area_y_centroide(p)[0] > 0 else p[::-1] for p in piezas])
+        casos: Dict[str, List[float]] = {}
+        for e in ms:
+            rx, ry = e.cx - cx, e.cy - cy
+            for k, v in e.casos.items():
+                fx, fy, fz, mx, my, mz = v
+                acc = casos.setdefault(k, [0.0] * 6)
+                for i, f in enumerate((fx, fy, fz, mx + ry * fz, my - rx * fz, mz + rx * fy - ry * fx)):
+                    acc[i] += f
+        # Un nudo de ETABS entre dos de ellos es un solo punto, con su reacción completa
+        por_xy: Dict[P2, Tuple[float, float, Dict[str, List[float]]]] = {}
+        for x, y, cs in (n for e in ms for n in (e.nudos or [(e.cx, e.cy, e.casos)])):
+            _, _, acum = por_xy.setdefault(_nudo((x, y)), (x, y, {}))
+            for k, v in cs.items():
+                acum[k] = [a + b for a, b in zip(acum.get(k, [0.0] * 6), v)]
+        nudos = list(por_xy.values())
+        out[ppal.id] = CargaElemento(ppal.id, ppal.tipo, [q for p in piezas for q in p], piezas, cx, cy, casos,
+                                     " + ".join(e.etiqueta or e.id for e in [ppal] + [e for e in ms if e is not ppal]), nudos, ms)
+    return out
+
+
 def fuerzas_pie(c: ColumnaDTO) -> Dict[str, List[float]]:
     """Lo que la columna aplica en su nudo por caso, desde la fuerza interna de su pie: F y M + r × F, con r del nudo al
-    centro de la sección (punto de inserción de ETABS). Si al nudo solo llega ella, es −R en CM y CV; en el sismo espectral
-    de una columna excéntrica se aproxima (el CQC del momento en el nudo no es el del pie trasladado)."""
+    centro de la sección (punto de inserción de ETABS; en una no típica, a su centroide). Si al nudo solo llega ella, es
+    −R en CM y CV; en el sismo espectral de una columna excéntrica se aproxima (el CQC del momento en el nudo no es el del
+    pie trasladado)."""
     out: Dict[str, List[float]] = {}
+    rx, ry = c.dx_fisico, c.dy_fisico
+    if c.forma == "P" and len(c.contorno) >= 3:
+        _, u, w = area_centroide(np.array(c.contorno, dtype=float) / 100)
+        dx, dy = _en_planta(c, float(u), float(w))
+        rx, ry = rx + dx, ry + dy
     for k, v in (c.casos_pie_base or c.fuerzas_casos).items():
         fx, fy, fz, mx, my, mz = vector_global(v.get("inf") or [0.0] * 6, c.angulo)
-        rx, ry = c.dx_fisico, c.dy_fisico
         out[k] = [fx, fy, fz, mx + ry * fz, my - rx * fz, mz + rx * fy - ry * fx]
     return out
 
@@ -144,13 +253,14 @@ def cargas_base(ed: EdificioDTO, huellas: Optional[Dict[str, List[P2]]] = None) 
         sola = en_nudo[q] == 1 and q not in con_reac and not any(_en_eje(x, y, p) for p in muros if not p.reacciones_base)
         casos = _accion(n) if n and (sola or not c.fuerzas_casos) else fuerzas_pie(c)
         parte.setdefault(q, []).append(casos)
-        out[c.id] = CargaElemento(c.id, "columna", hu, [hu], x, y, casos, c.label)  # type: ignore[arg-type]
+        out[c.id] = CargaElemento(c.id, "columna", hu, piezas_convexas(hu), x, y, casos, c.label)  # type: ignore[arg-type]
     grupos: Dict[str, List[PlacaDTO]] = {}
     for p in muros:
         if p.material == "concreto":
             grupos.setdefault(p.label or p.id, []).append(p)
     de_muros = Counter(q for ps in grupos.values() for q in {_nudo(n["xy"]) for p in ps for n in p.reacciones_base or [] if n.get("xy")})
-    for etiqueta, paneles in grupos.items():
+    for nombre, paneles in grupos.items():
+        etiqueta = nombre if nombre not in out else f"placa {nombre}"      # un pier que se llama como una columna
         ref = next((p for p in paneles if p.fuerzas_casos), None)
         # Muro en varios paños (discretizado o en L/T sin pier): las reacciones de los nudos de todos sus paños, una vez
         # por nudo (los paños de un mismo pier traen la misma lista)
@@ -205,7 +315,7 @@ def resultante_reacciones(nudos: Sequence[Dict[str, List[float]]], cx: float, cy
 def extremo_viga(cargas: Dict[str, CargaElemento], id: str, nudo: Optional[Sequence[float]] = None) -> Optional[P2]:
     """Extremo de una viga de cimentación: el nudo de ETABS de su columna o un nudo de su placa (un punto de su huella,
     como en SAFE). None si el elemento no arranca en la base o el nudo quedó fuera de la placa (se movió o se reimportó)."""
-    c = cargas.get(id)
+    c = cargas.get(id) or next((m for e in cargas.values() for m in e.miembros if m.id == id), None)
     if c is None:
         return None
     if not nudo:

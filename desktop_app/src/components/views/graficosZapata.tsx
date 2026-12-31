@@ -12,6 +12,7 @@ import { HALO } from "./graficosComunes";
 import { fmt2, formatoCota, nombreCombo } from "../../lib/geometria";
 import type { P2 } from "../../lib/piezasTransversales";
 import type { ResultadoZapata } from "../../types/cimentacionDTO";
+import { etiquetaElemento } from "../../store/useCimentacionStore";
 
 export interface PaletaZapata {
   texto: string; tenue: string; fs: number; fuente?: string;
@@ -67,7 +68,6 @@ const FILA_COTA = 18, SEP_COTA = 26;
 const caja = (pz: P2[]): Rect => [Math.min(...pz.map((q) => q[0])), Math.min(...pz.map((q) => q[1])), Math.max(...pz.map((q) => q[0])), Math.max(...pz.map((q) => q[1]))];
 const largo = (g: GeoZapata, dir: Dir) => (dir === "x" ? g.Lx : g.Ly);
 const unicos = (vs: number[]) => [...vs].sort((a, b) => a - b).filter((v, i, a) => !i || v - a[i - 1] > 0.005);
-const etiqueta = (id: string) => id.replace(/^[^-]*-/, "");
 
 /** Tramos que ocupan los elementos en la dirección (locales, dentro de la zapata), unidos si se tocan: las columnas de la elevación. */
 function tramos(g: GeoZapata, dir: Dir): [number, number][] {
@@ -474,7 +474,7 @@ export function GraficoPunzonamiento({ r, g, w, h, p = PALETA_ZAPATA_APP, apilad
   const dentro = [cc[0] > 0.005 ? cc[0] : null, cc[2] < g.Lx - 0.005 ? cc[2] : null];
   return (
     <g fontFamily={p.fuente}>
-      <Titulo w={w} p={p} sub={`${nombreCombo(pz.combo)}${perfil.length > 1 ? " · presión en tonf/m²" : ""}`}>Punzonamiento · {etiqueta(entrada[0])}</Titulo>
+      <Titulo w={w} p={p} sub={`${nombreCombo(pz.combo)}${perfil.length > 1 ? " · presión en tonf/m²" : ""}`}>Punzonamiento · {etiquetaElemento(entrada[0])}</Titulo>
       {conPlanta && <g>
         <Planta g={g} e={ep} p={p} rayado={rayado} perimetros={todas.filter(([, v]) => !v.poligono).map(([, v]) => local(v.caja))} poligonos={poligonos} />
         <Cadena cortes={unicos([0, cc[0], cc[2], g.Lx])} T={ep.X} pos={ep.Y(0) + SEP_COTA - 4} p={p} total={false} />

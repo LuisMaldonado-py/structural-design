@@ -26,14 +26,14 @@ export type HerramientaLosa = "seleccionar" | "franja" | "tabique" | "viga_chata
   | "cad_encajar" | "cad_consultar";
 
 /** Resultado que se dibuja en la planta (como «Mostrar» de ETABS). */
-export type MostrarLosa = "modelo" | "deformada" | "m11" | "m22" | "m12" | "v13" | "v23" | "momentos" | "cortantes" | "dc" | "armado" | "plano" | "3d";
+export type MostrarLosa = "modelo" | "deformada" | "m11" | "m22" | "m12" | "v13" | "v23" | "momentos" | "cortantes" | "casos" | "dc" | "armado" | "plano" | "3d";
 
 /** Lo que se puede ver u ocultar en la planta; cada vista trae lo suyo encendido. */
 export type CapaLosa = "etiquetas" | "apoyos" | "franjas" | "cargas" | "analitico" | "cad";
 export const NOMBRE_CAPA_LOSA: Record<CapaLosa, string> = { etiquetas: "Etiquetas de paños", apoyos: "Bordes simplemente apoyados", franjas: "Franjas", cargas: "Cargas", analitico: "Modelo analítico", cad: "Plano de referencia" };
 const CON_FRANJAS: MostrarLosa[] = ["modelo", "momentos", "cortantes", "dc"];
 export const capasLosa = ({ mostrar, ver }: VistaLosa): Record<CapaLosa, boolean> => ({
-  etiquetas: mostrar === "modelo", apoyos: false, franjas: CON_FRANJAS.includes(mostrar), cargas: mostrar === "modelo" || mostrar === "deformada", analitico: false, cad: mostrar === "modelo",
+  etiquetas: mostrar === "modelo" || mostrar === "casos", apoyos: false, franjas: CON_FRANJAS.includes(mostrar), cargas: mostrar === "modelo" || mostrar === "deformada", analitico: false, cad: mostrar === "modelo",
   ...(ver[mostrar] ?? {}),
 });
 
@@ -43,13 +43,15 @@ export interface VistaLosa {
   /** Capas cambiadas a mano, por vista. */
   ver: Partial<Record<MostrarLosa, Partial<Record<CapaLosa, boolean>>>>;
   fiel: boolean | null;
+  /** «Casos de carga viva»: el que se mira (0: todos los paños cargados). */
+  caso: number;
 }
-const VISTA_LOSA: VistaLosa = { mostrar: "modelo", ver: {}, fiel: null };
+const VISTA_LOSA: VistaLosa = { mostrar: "modelo", ver: {}, fiel: null, caso: 0 };
 export const vistaLosa = (s: Pick<Estado, "vistas">, id: string | null): VistaLosa => (id && s.vistas[id]) || VISTA_LOSA;
 
 export const NOMBRE_MOSTRAR_LOSA: Record<MostrarLosa, string> = {
   modelo: "Modelo", deformada: "Deformada", m11: "Momento M11", m22: "Momento M22", m12: "Momento M12", v13: "Cortante V13", v23: "Cortante V23", momentos: "Franjas: momentos",
-  cortantes: "Franjas: cortantes", dc: "D/C máximo", armado: "Armado", plano: "Plano (AutoCAD)", "3d": "3D",
+  cortantes: "Franjas: cortantes", casos: "Casos de carga viva", dc: "D/C máximo", armado: "Armado", plano: "Plano (AutoCAD)", "3d": "3D",
 };
 
 /** Vistas del panel «Franja». */
@@ -96,6 +98,7 @@ interface Estado {
   setMostrar: (m: MostrarLosa, vista?: string | null) => void;
   setVer: (capa: CapaLosa, v: boolean, vista?: string | null) => void;
   setFiel: (fiel: boolean, vista?: string | null) => void;
+  setCaso: (caso: number, vista?: string | null) => void;
   calculando: string | null;
   /** Planos de AutoCAD leídos, por nivel (no se guardan con el proyecto). */
   planosCad: Record<string, PlanoCadDatos>;
@@ -222,6 +225,7 @@ export const useLosaStore = create<Estado>((set, get) => {
       const id = vista ?? ventanaActiva(), q = vistaLosa(s, id);
       return { vistas: { ...s.vistas, [id]: { ...q, ver: { ...q.ver, [q.mostrar]: { ...(q.ver[q.mostrar] ?? {}), [capa]: v } } } } };
     }),
+    setCaso: (caso, vista) => set((s) => { const id = vista ?? ventanaActiva(); return { vistas: { ...s.vistas, [id]: { ...vistaLosa(s, id), caso } } }; }),
     setFiel: (fiel, vista) => {
       set((s) => ({ vistas: conFiel(s.vistas, VISTA_LOSA, vista ?? ventanaActiva(), fiel) }));
       setVistaAutocadFiel(fiel);

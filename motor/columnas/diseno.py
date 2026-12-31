@@ -388,14 +388,8 @@ def disenar(col: Columna, motor=None, rapido: bool = False) -> ResultadoDiseno:
                 if terminos.get("Vud (cortante)") == s_a:
                     terminos[motivo] = terminos.pop("Vud (cortante)")
             s_corte = esp.S
-    # Dos sistemas: la separación de cada dirección con su cortante, para mostrarla junto a la final (la menor)
-    if esp.por_direccion and not col.estribos and not esp.zuncho and not op.confinar_toda:
-        for d, q in esp.por_direccion.items():
-            s_d = q["S"]
-            if op.separar_por_corte:
-                s_d = min(s_d, _s_por_corte({d: filas_d[d]}, sec, mat, elementos, s_d, op))
-            s_d = min(s_d, _s_por_vs_alto({d: filas_d[d]}, sec, mat, elementos, s_d, op)[0])
-            q["So"], q["S"] = min(q["So"], s_d), max(s_d, min(q["So"], s_d))
+    if not col.estribos and not esp.zuncho and not op.confinar_toda:
+        _separar_por_direccion(esp, filas_d, sec, mat, elementos, op)
     for d in ("X", "Y"):
         gob, aportes = gobernante(filas_d[d], sec, mat, elementos, d, s_corte, op)   # mayor D/C, cada una con su Pu
         rige = gob
@@ -407,6 +401,16 @@ def disenar(col: Columna, motor=None, rapido: bool = False) -> ResultadoDiseno:
     return ResultadoDiseno(col, motor, combos, pd, mag, fx, fy, bi, esp, ash, nudo,
                            ash_min, zun, rho_circ, corte, separacion(sec), soporte_lateral(sec, elementos),
                            emp, rapido, hx_maximo(sec, elementos))
+
+
+def _separar_por_direccion(esp: conf.Espaciamiento, filas_d: dict, sec: Seccion, mat: Materiales, elementos: list, op: OpcionesDiseno) -> None:
+    """Dos sistemas: la separación de cada dirección con su cortante, para mostrarla junto a la final (la menor)."""
+    for d, q in esp.por_direccion.items():
+        s_d = q["S"]
+        if op.separar_por_corte:
+            s_d = min(s_d, _s_por_corte({d: filas_d[d]}, sec, mat, elementos, s_d, op))
+        s_d = min(s_d, _s_por_vs_alto({d: filas_d[d]}, sec, mat, elementos, s_d, op)[0])
+        q["So"], q["S"] = min(q["So"], s_d), max(s_d, min(q["So"], s_d))
 
 
 def _s_por_corte(filas: dict, sec: Seccion, mat: Materiales, elementos: list, s0: float, op: OpcionesDiseno) -> float:

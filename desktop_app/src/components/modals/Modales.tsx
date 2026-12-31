@@ -20,6 +20,7 @@ const columnas = () => import("./ModalesColumnas");
 const ModalConfigColumnas = lazy(() => columnas().then((m) => ({ default: m.ModalConfigColumnas })));
 const ModalCuadroColumnas = lazy(() => columnas().then((m) => ({ default: m.ModalCuadroColumnas })));
 const ModalMemoriaColumna = lazy(() => columnas().then((m) => ({ default: m.ModalMemoriaColumna })));
+const ModalMemoriaSeccionColumna = lazy(() => import("./ModalMemoriaSeccionColumna").then((m) => ({ default: m.ModalMemoriaSeccionColumna })));
 const ModalPisosColumnas = lazy(() => columnas().then((m) => ({ default: m.ModalPisosColumnas })));
 const ModalSeccionesColumnas = lazy(() => columnas().then((m) => ({ default: m.ModalSeccionesColumnas })));
 const cimentacion = () => import("./ModalesCimentacion");
@@ -61,12 +62,13 @@ function ModalAcerca() {
   );
 }
 
-/** Tras importar: las columnas que quedaron en .40x.40 porque su sección no trae medidas. Sigue a los parámetros de diseño. */
+/** Tras importar: las columnas y vigas que quedaron con una medida supuesta porque su sección no se leyó. Sigue a los parámetros de diseño. */
 function ModalColumnasSinMedidas() {
-  const avisos = useBeamStore((s) => s.edificio?.info?.columnas_sin_medidas) ?? [];
+  const info = useBeamStore((s) => s.edificio?.info);
+  const avisos = [...(info?.columnas_sin_medidas ?? []), ...(info?.vigas_sin_medidas ?? [])];
   const seguir = () => useBeamStore.getState().abrirModal("armado");
   return (
-    <VentanaModal titulo="Columnas sin medidas reales" ancho={470} onCerrar={seguir} maximizable={false}
+    <VentanaModal titulo="Secciones sin medidas reales" ancho={470} onCerrar={seguir} maximizable={false}
                   pie={<><div className="flex-1" /><button type="button" className="sb-btn sb-btn-primary w-[80px]" onClick={seguir}>Aceptar</button></>}>
       <ul className="flex max-h-[50vh] flex-col gap-1.5 overflow-auto p-3 text-[11px]">
         {avisos.map((a) => <li key={a}>{a}</li>)}
@@ -93,6 +95,7 @@ function ModalActivo() {
     case "acerca": return <ModalAcerca />;
     case "corte": return <ModalCalculoCorte />;
     case "dxf": return <ModalExportarDxf />;
+    case "dxf_detalles": return <ModalExportarDxf sinElementos />;
     case "secciones": return <ModalSeccionesVigas />;
     case "ayuda": return <ModalAyudaNorma />;
     case "elevaciones": return <ModalElevaciones />;
@@ -102,6 +105,7 @@ function ModalActivo() {
     case "secciones_columnas": return <ModalSeccionesColumnas />;
     case "config_columnas": return <ModalConfigColumnas />;
     case "memoria_columna": return <ModalMemoriaColumna />;
+    case "memoria_seccion_columna": return <ModalMemoriaSeccionColumna />;
     case "cuadro_columnas": return <ModalCuadroColumnas />;
     case "memoria_muro": return <ModalMemoriaMuro />;
     case "secciones_cimentacion": return <ModalSeccionesCimentacion />;

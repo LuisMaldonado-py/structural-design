@@ -16,7 +16,7 @@ import { refuerzoCimentacion, refuerzoEdificio, type P3, type Refuerzo3D } from 
 import { diametro3D } from "./coloresSeccion";
 import { losasFisicas, refuerzoLosas } from "./losas3d";
 import { datosLosas3D, useLosaStore } from "../store/useLosaStore";
-import { columnaFisica, extensionPlanta, perfilColumna, rectSegmento } from "./geometria";
+import { columnaFisica, extensionPlanta, franjasMuro, perfilColumna, rectSegmento, topeColumna } from "./geometria";
 import { areaPoligono, modeloFisico, type PiezaViga } from "./modeloFisico";
 import { apoyosBase, baseEdificio, columnasBase, cotasCim3D, piezasVigaCimentacion, placasBase, poligonoCaja, type ApoyoBase } from "./cimentacion";
 import { NOMBRE_TIPO_ZAPATA, resultadoVigente, useCimentacionStore } from "../store/useCimentacionStore";
@@ -252,12 +252,12 @@ export function generarIFC(ed: Edificio, refuerzo: Refuerzo3D[], offsets: Record
     const pisoBase = pisoBaseDe(n);
     const z0Rel = n.z - n.altura - pisoBase.elev;
     /** Arranque (relativo a su piso) y altura de un elemento vertical: con su apoyo en el primer piso. */
-    const tramo = (ap: ApoyoBase | undefined): [number, number] =>
-      (n.nombre === nivelBase && ap ? [ap.cara - pisoBase.elev, n.z - ap.cara] : [z0Rel, n.altura]);
+    const tramo = (ap: ApoyoBase | undefined, zt = n.z): [number, number] =>
+      (n.nombre === nivelBase && ap ? [ap.cara - pisoBase.elev, zt - ap.cara] : [z0Rel, n.altura - (n.z - zt)]);
     // Columnas
     ed.columnas.filter((c) => c.nivel == null || c.nivel === n.nombre).forEach((c) => {
       const cf = columnaFisica(c, off(c.id)), a = ((c.angulo ?? 0) * Math.PI) / 180;   // punto de inserción y movimiento en planta
-      const [zc, alto] = tramo(apoyos.columnas[c.id]);
+      const [zc, alto] = tramo(apoyos.columnas[c.id], topeColumna(c, n.z));
       const pos = w.ejes([cf.x, cf.y, zc], [0, 0, 1], [Math.cos(a), Math.sin(a), 0]);
       const pf = perfilIFC(c);
       const perfil = "radio" in pf
@@ -284,12 +284,19 @@ export function generarIFC(ed: Edificio, refuerzo: Refuerzo3D[], offsets: Record
       const area = areaPoligono(q.poligono);
       if (area < 1e-6) return null;
       const extras = [w.add(`IFCSHAPEREPRESENTATION(${ctxEje},'Axis','Curve3D',(${w.add(`IFCPOLYLINE((${w.punto([q.eje[0], q.eje[1], 0])},${w.punto([q.eje[2], q.eje[3], 0])}))`)}))`)];
+      // Cartela: cada parte, extruida bajo la cara superior y cortada por el plano de su fondo
+      const partes = (q.franjas ?? []).map((f) => {
+        const [x, y] = f.pts[0], z = f.cota(x, y), gx = f.cota(x + 1, y) - z, gy = f.cota(x, y + 1) - z, m = Math.hypot(gx, gy, 1);
+        const plano = w.add(`IFCPLANE(${w.ejes([x, y, q.dz + z], [-gx / m, -gy / m, 1 / m])})`);
+        return w.add(`IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,${extrusion(poligonal(f.pts as [number, number][]), w.ejes([0, 0, q.dz - q.h - 0.1]), q.h + 0.1)},${w.add(`IFCHALFSPACESOLID(${plano},.T.)`)})`);
+      });
+      const volumen = q.franjas?.length ? q.franjas.reduce((s, f) => s - areaPoligono(f.pts) * (f.pts.reduce((t, [x, y]) => t + f.cota(x, y), 0) / f.pts.length), 0) : area * q.h;
       const el = w.add(`IFCBEAM('${guid("Viga", id)}',$,${txt(nombre)},${txt(q.seccion)},$,${lugar(piso.pl)},` +
-        `${forma([extrusion(poligonal(q.poligono), w.ejes([0, 0, q.dz - q.h]), q.h)], "SweptSolid", extras)},${txt(id)},.BEAM.)`);
+        `${partes.length ? forma(partes, "Clipping", extras) : forma([extrusion(poligonal(q.poligono), w.ejes([0, 0, q.dz - q.h]), q.h)], "SweptSolid", extras)},${txt(id)},.BEAM.)`);
       concreto(fc, el);
       nConcreto += 1;
       comunes(el, "Pset_BeamCommon", q.seccion, [["Span", `IFCPOSITIVELENGTHMEASURE(${r(q.largo)})`]]);
-      cantidades(el, "Qto_BeamBaseQuantities", [["L", "Length", q.largo], ["A", "CrossSectionArea", q.b * q.h], ["V", "GrossVolume", area * q.h]]);
+      cantidades(el, "Qto_BeamBaseQuantities", [["L", "Length", q.largo], ["A", "CrossSectionArea", q.b * q.h], ["V", "GrossVolume", volumen]]);
       return el;
     };
     ed.vigas.filter((v) => v.nivel === n.nombre).forEach((v) => {
@@ -322,14 +329,24 @@ export function generarIFC(ed: Edificio, refuerzo: Refuerzo3D[], offsets: Record
       const L = Math.hypot(p.x2 - p.x1, p.y2 - p.y1);
       if (L < 1e-3) return;
       const contornoMuro = (fisico.muros.contornos.get(p.id) ?? rectSegmento(p.x1, p.y1, p.x2, p.y2, p.espesor)) as [number, number][];
-      const area = areaPoligono(contornoMuro), [zm, alto] = tramo(p.material !== "albanileria" ? apoyos.placas[p.label] : undefined);
+      const franjas = franjasMuro(p, contornoMuro);
+      const area = areaPoligono(contornoMuro);
+      const [zm, alto] = tramo(p.material !== "albanileria" ? apoyos.placas[p.label] : undefined, franjas.length ? Math.max(...p.tope!.map((t) => t[1])) : n.z);
+      // Borde superior inclinado: cada tramo recto, extruido y cortado por su plano
+      const solidos = franjas.map((f) => {
+        const [x, y] = f.pts[0], z = f.cota(x, y), gx = f.cota(x + 1, y) - z, gy = f.cota(x, y + 1) - z, m = Math.hypot(gx, gy, 1);
+        const zMax = Math.max(...f.pts.map((q) => f.cota(q[0], q[1]))) - pisoBase.elev;
+        const plano = w.add(`IFCPLANE(${w.ejes([x, y, z - pisoBase.elev], [-gx / m, -gy / m, 1 / m])})`);
+        return w.add(`IFCBOOLEANCLIPPINGRESULT(.DIFFERENCE.,${extrusion(poligonal(f.pts as [number, number][]), w.ejes([0, 0, zm]), zMax - zm + 0.1)},${w.add(`IFCHALFSPACESOLID(${plano},.F.)`)})`);
+      });
+      const volumen = franjas.length ? franjas.reduce((s, f) => s + areaPoligono(f.pts) * Math.max(0, f.pts.reduce((q, [x, y]) => q + f.cota(x, y), 0) / f.pts.length - pisoBase.elev - zm), 0) : area * alto;
       const el = w.add(`IFCWALL('${guid("Muro", p.id, n.nombre)}',$,${txt(`${p.label} ${n.nombre}`)},$,$,${lugar(pisoBase.pl)},` +
-        `${forma([extrusion(poligonal(contornoMuro), w.ejes([0, 0, zm]), alto)])},${txt(p.id)},.SHEAR.)`);
+        `${solidos.length ? forma(solidos, "Clipping") : forma([extrusion(poligonal(contornoMuro), w.ejes([0, 0, zm]), alto)])},${txt(p.id)},.SHEAR.)`);
       pisoBase.elementos.push(el);
       concreto(fcRef, el);
       nConcreto += 1;
       comunes(el, "Pset_WallCommon", p.seccion || p.label);
-      cantidades(el, "Qto_WallBaseQuantities", [["L", "Length", area / p.espesor], ["L", "Height", alto], ["L", "Width", p.espesor], ["V", "GrossVolume", area * alto]]);
+      cantidades(el, "Qto_WallBaseQuantities", [["L", "Length", area / p.espesor], ["L", "Height", alto], ["L", "Width", p.espesor], ["V", "GrossVolume", volumen]]);
     });
     // Losas
     ed.losas.filter((l) => l.nivel === n.nombre && l.poligono.length >= 3).forEach((l, k) => {

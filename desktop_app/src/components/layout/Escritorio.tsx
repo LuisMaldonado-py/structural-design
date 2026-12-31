@@ -17,6 +17,8 @@ import { useColumnStore } from "../../store/useColumnStore";
 import { useCimentacionStore } from "../../store/useCimentacionStore";
 import { useLosaStore } from "../../store/useLosaStore";
 import { useMuroStore } from "../../store/useMuroStore";
+import { useSeccionColumnaStore } from "../../store/useSeccionColumnaStore";
+import { esDelModelo } from "../../lib/seccionColumna";
 import { useAlbanileriaStore } from "../../store/useAlbanileriaStore";
 import { useEscaleraStore } from "../../store/useEscaleraStore";
 import { BarraColumna } from "../views/BarraColumna";
@@ -27,7 +29,7 @@ import { PlantaView } from "../views/PlantaView";
 
 // Las vistas con Three.js se cargan aparte, al abrirlas: el arranque no espera a la librería 3D
 const Vista3D = lazy(() => import("../views/Vista3D").then((m) => ({ default: m.Vista3D })));
-const ColumnaView = lazy(() => import("../views/ColumnaView").then((m) => ({ default: m.ColumnaView })));
+const PanelColumna = lazy(() => import("../views/SeccionColumnaView").then((m) => ({ default: m.PanelColumna })));
 const MuroView = lazy(() => import("../views/MuroView").then((m) => ({ default: m.MuroView })));
 const BarraMuro = lazy(() => import("../views/MuroView").then((m) => ({ default: m.BarraMuro })));
 const ZapataView = lazy(() => import("../views/ZapataView").then((m) => ({ default: m.ZapataView })));
@@ -51,6 +53,7 @@ const TEMA: DockviewTheme = { name: "structural", className: "dockview-theme-sd"
 function useTitulo(id: string): string {
   const s = useBeamStore(useShallow((q) => ({ edificio: q.edificio, elementoActivo: q.elementoActivo, modoDiseno: q.modoDiseno, nivel: q.nivel, vigaActiva: q.vigaActiva, vistas: q.vistas, gruposPisos: q.gruposPisos })));
   const idCol = useColumnStore((c) => c.columnaActiva);
+  const secCol = useSeccionColumnaStore((c) => (c.activa && !esDelModelo(c.activa) ? c.datos[c.activa]?.seccion.nombre : undefined));
   const zapataActiva = useCimentacionStore((c) => c.zapataActiva);
   const franjaActiva = useLosaStore((c) => c.franjaActiva);
   const tipicosLosa = useLosaStore((c) => c.tipicos);
@@ -72,7 +75,7 @@ function useTitulo(id: string): string {
   if (id === "escalera") return `Escalera - ${tramo ?? "-"}`;
   if (id === "columna") {
     const col = s.edificio?.columnas.find((c) => c.id === idCol);
-    return `Columna - ${col ? `${col.label} (${col.nivel ?? s.nivel})` : "-"}`;
+    return `Columna - ${secCol ?? (col ? `${col.label} (${col.nivel ?? s.nivel})` : "-")}`;
   }
   const v: Vista | undefined = s.vistas.find((q) => q.id === id);
   if (v?.tipo === "3d") return "Vista 3D";
@@ -125,7 +128,7 @@ const COMPONENTES: Record<string, FunctionComponent<IDockviewPanelProps>> = {
   ),
   columna: () => (
     <div className="flex h-full w-full flex-col bg-[var(--sb-bg)]">
-      <div className="relative min-h-0 flex-1"><div className="absolute inset-0"><LimiteError nombre="la columna"><Suspense fallback={cargando}><ColumnaView /></Suspense></LimiteError></div></div>
+      <div className="relative min-h-0 flex-1"><div className="absolute inset-0"><LimiteError nombre="la columna"><Suspense fallback={cargando}><PanelColumna /></Suspense></LimiteError></div></div>
       <LimiteError nombre="la barra" enLinea><BarraColumna /></LimiteError>
     </div>
   ),

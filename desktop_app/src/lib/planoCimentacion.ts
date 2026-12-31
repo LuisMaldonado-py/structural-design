@@ -17,8 +17,8 @@ import type { P2 } from "./piezasTransversales";
 import { H_ACERO, H_TEXTO, SEP_COTA_PLANO, type PlanoMuro, type TextoPlano, type TrazoPlano } from "./planoMuro";
 import { apilarGrupos, apoyosPlanta, encadenar, ejesPlanta, murosUnidosPlanta, enFilas, lienzo, obstaculosDe, rect, restar, type CajaPlano, type Lienzo } from "./lienzoPlano";
 import { corteDeMuro, cortesCimiento } from "./planoAlbanileria";
-import { huellaCimiento } from "./cimientoAlb";
-import { centroColumnaAlb } from "./albanileria3d";
+import { huellaCimiento, huellasCimientos, muroFisico } from "./cimientoAlb";
+import { centroColumnaAlb, franjaMuro, panosMuro } from "./albanileria3d";
 import { elevacionVigaCimentacion } from "./planoVigaCimentacion";
 export { barrasDe, estribosVigaCim } from "./planoVigaCimentacion";
 import { columnasBase, huellaMuro, murosBase, nivelesCimentacion, piezasVigaCimentacion, poligonoCaja, type ColumnaBase } from "./cimentacion";
@@ -104,11 +104,9 @@ export function hojaCimentacion(d: Datos): HojaPlano {
 // ------------------------------------------------------------------------------------------------ albañilería en planta
 const TOL_EJE = 1e-3;
 const cajaDeZapata = (z: Zapata): CajaPlano => [z.x0, z.y0, z.x1, z.y1];
-/** Franja de ancho `ancho` sobre el eje del muro (corrida según su lindero: lib/cimientoAlb.ts), alargada `extra` en cada
- *  extremo: su caja si el muro va con X o Y. */
-function franja(m: MuroAlb, ancho: number, extra = 0, linderos: Record<string, 1 | -1> = {}): { caja: CajaPlano | null; pz: P2[] } {
+/** Franja `pz` sobre el eje del muro, con su caja si el muro va con X o Y. */
+function franja(m: MuroAlb, pz: P2[]): { caja: CajaPlano | null; pz: P2[] } {
   const [x1, y1, x2, y2] = m.eje, Lm = Math.hypot(x2 - x1, y2 - y1) || 1, ux = (x2 - x1) / Lm, uy = (y2 - y1) / Lm;
-  const { pz } = huellaCimiento(m, ancho, linderos, extra);
   const recta = Math.abs(ux) < TOL_EJE || Math.abs(uy) < TOL_EJE;
   return { pz, caja: recta ? [Math.min(...pz.map((q) => q[0])), Math.min(...pz.map((q) => q[1])), Math.max(...pz.map((q) => q[0])), Math.max(...pz.map((q) => q[1]))] : null };
 }
@@ -132,24 +130,25 @@ function bordesLibres([x0, y0, x1, y1]: CajaPlano, otras: CajaPlano[]): P2[][] {
   });
 }
 
-/** Caja de una columna de confinamiento en planta: la del modelo, con su huella real (los muros llegan a su cara aunque el
+/** Huella de una columna de confinamiento en planta: la del modelo, con su forma real (T, L: los muros llegan a su cara aunque el
  *  diseño de albañilería la calcule con otra sección); una sin modelar, donde la pone el 3D (lib/albanileria3d.ts:
  *  centroColumnaAlb, en el nudo de sus muros o media columna adentro del extremo libre). */
-function cajaColumnaAlb(c: ColumnaPlantaAlb, muros: MuroAlb[], columnas: ColumnaBase[]): CajaPlano {
+function huellaColumnaAlb(c: ColumnaPlantaAlb, muros: MuroAlb[], columnas: ColumnaBase[]): P2[] {
   const modelo = c.modelada ? columnas.find((q) => q.c.label === c.nombre) : undefined;
-  if (modelo) return [modelo.caja.x0, modelo.caja.y0, modelo.caja.x1, modelo.caja.y1];
+  if (modelo) return modelo.huella;
   const [cx, cy] = centroColumnaAlb(c, muros.filter((m) => c.muros.includes(m.id)));
-  return [cx - c.bx / 200, cy - c.by / 200, cx + c.bx / 200, cy + c.by / 200];
+  return rect(cx - c.bx / 200, cy - c.by / 200, cx + c.bx / 200, cy + c.by / 200);
 }
 
 /** Cimientos corridos, huella de los muros con su sobrecimiento, columnas de confinamiento y marcas de corte de los
  *  muros de albañilería del primer piso. Devuelve las cajas de los cimientos y las columnas del modelo ya dibujadas. */
 function albanileriaEnPlanta(L: Lienzo, alb: ResultadoAlbanileria, zapatas: Zapata[], columnas: ColumnaBase[], linderos: Record<string, 1 | -1> = {}): { cajas: CajaPlano[]; modeladas: Set<string> } {
   const e = L.p.escala ?? 1;
-  const muros = alb.muros.filter((m) => m.material === "albanileria" && m.cimiento);
+  // De cara a cara de sus columnas, donde están de verdad
+  const porId = new Map(columnas.map((q) => [q.c.id, q.huella]));
+  const muros = alb.muros.filter((m) => m.material === "albanileria" && m.cimiento).map((m) => muroFisico(m, (id) => porId.get(id)));
   const ids = new Set(muros.map((m) => m.id));
-  // En un extremo libre el cimiento sobresale lo que sobresale a los lados del muro
-  const cimientos = muros.map((m) => franja(m, m.cimiento!.b, Math.max((m.cimiento!.b - m.t) / 2, 0), linderos));
+  const huellasCim = huellasCimientos(muros, linderos, zapatas), cimientos = muros.map((m) => franja(m, huellasCim.get(m.id)!.pz));
   const cajasCim = cimientos.map((f) => f.caja).filter((c): c is CajaPlano => !!c), cajasZap = zapatas.map(cajaDeZapata);
   // Cimiento corrido: piedra donde no hay zapata ni otro cimiento ya achurado, y su contorno abierto donde se unen
   const hechas: CajaPlano[] = [];
@@ -162,16 +161,14 @@ function albanileriaEnPlanta(L: Lienzo, alb: ResultadoAlbanileria, zapatas: Zapa
     hechas.push(caja);
   });
   // Columnas de confinamiento de esos muros, con su tipo
-  const cols = alb.columnas.filter((c) => c.muros.some((id) => ids.has(id))).map((c) => ({ c, caja: cajaColumnaAlb(c, muros, columnas) }));
-  const cajasCol: CajaPlano[] = [...cols.map((q) => q.caja), ...columnas.map((q): CajaPlano => [q.caja.x0, q.caja.y0, q.caja.x1, q.caja.y1])];
-  // Muro y sobrecimiento: su huella rayada entre columnas, en la capa del ladrillo
+  const cols = alb.columnas.filter((c) => c.muros.some((id) => ids.has(id))).map((c) => ({ c, pz: huellaColumnaAlb(c, muros, columnas) }));
+  // Muro y sobrecimiento: su huella rayada de cara a cara de sus columnas, en la capa del ladrillo
   muros.forEach((m) => {
-    const { caja, pz } = franja(m, m.t);
-    const piezas = caja ? restar(caja, cajasCol).map((q) => rect(...q)) : [pz];
+    const piezas = panosMuro(m).map(([a, b]) => franjaMuro(m, a, b, m.t));
     piezas.forEach((q) => L.linea("albanileria", "limite", q, { cerrado: true }));
     if (piezas.length) L.achurar("ladrilloCortado", piezas);
   });
-  apoyosPlanta(L, cols.map(({ c, caja }) => ({ nombre: c.tipo, pz: rect(...caja) })));
+  apoyosPlanta(L, cols.map(({ c, pz }) => ({ nombre: c.tipo, pz })));
   // Marca del corte de cada cimiento, a un tercio del muro: los dos trazos a sus lados, hacia dónde se mira y su número
   const cortes = corteDeMuro(alb, linderos);
   muros.forEach((m) => {
@@ -320,7 +317,7 @@ export function planoCimentacion({ ed, zapatas, vigas, res, columnas, muros, hue
   }), evitar);
   // Muros unidos en sus encuentros (L, T, C), igual que en las demás plantas, hasta la cara de las columnas
   const visibles = muros.filter((m) => !(mamposteria && m.material === "albanileria"));
-  murosUnidosPlanta(L, visibles.map((m) => ({ ...m, nombre: m.seccion || m.label, alb: esAlb(m) })), unirMuros(visibles), columnas.map((q) => q.huella));
+  murosUnidosPlanta(L, visibles.map((m) => ({ ...m, nombre: m.seccion || m.label, alb: esAlb(m) })), unirMuros(visibles, [], columnas.map((q) => ({ nudo: [q.nx, q.ny], huella: q.huella }))), columnas.map((q) => q.huella));
   const yTitPlanta = yCotas - 0.55;
   texto("titulos", "PLANTA DE CIMENTACIÓN", [(X0 + X1) / 2, yTitPlanta], "centro", "titulo");
   texto("titulos", "ESC.=1/50", [(X0 + X1) / 2, yTitPlanta - 0.28]);

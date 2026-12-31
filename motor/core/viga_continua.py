@@ -133,6 +133,32 @@ class VigaContinua:
     def tramo_der_de(self, apoyo: NudoApoyo) -> TramoContinuo | None:
         return self.tramos[apoyo.indice] if apoyo.indice < self.n_tramos else None
 
+    # Fondo inclinado (cartelas): la cara superior es recta y el fondo sube donde el peralte baja
+    def subida_fondo(self, x: float) -> float:
+        """Cuánto está el fondo (m) sobre el del mayor peralte de su tramo en la abscisa global x; en un apoyo, el de la cara
+        de la cartela que llega a él. 0 en tramos de sección constante."""
+        for t in self.tramos:
+            if t.variable and t.x_inicio_global - 1.0e-9 <= x <= t.x_fin_global + 1.0e-9:
+                return (t.h - t.h_en(x - t.x_inicio_global)) / 100.0
+        for a in self.apoyos:
+            if a.x_inicio - 1.0e-9 <= x <= a.x_fin + 1.0e-9:
+                ti, td = self.tramo_izq_de(a), self.tramo_der_de(a)
+                return max([(t.h - t.h_cara(lado)) / 100.0 for t, lado in ((ti, "der"), (td, "izq")) if t is not None and t.variable] or [0.0])
+        return 0.0
+
+    def trazo_fondo(self, x0: float, x1: float) -> List[Tuple[float, float]]:
+        """[(x, subida del fondo)] de una barra inferior entre x0 y x1: sus extremos y los quiebres de las cartelas."""
+        xs = {x0, x1}
+        for t in self.tramos:
+            if t.variable:
+                xs |= {round(t.x_inicio_global + float(q), 6) for q in t.perfil[:, 0] if x0 < t.x_inicio_global + float(q) < x1}
+        return [(x, self.subida_fondo(x)) for x in sorted(xs)]
+
+    def largo_inclinado(self, x0: float, x1: float) -> float:
+        """Lo que una barra paralela al fondo mide de más (m) entre x0 y x1 por la pendiente de las cartelas."""
+        pts = self.trazo_fondo(x0, x1)
+        return sum(float(np.hypot(b[0] - a[0], b[1] - a[1])) - (b[0] - a[0]) for a, b in zip(pts, pts[1:]))
+
     # Matrices numéricas
     def matriz_envolventes_global(self) -> ArrayF:
         """

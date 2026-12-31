@@ -81,7 +81,8 @@ def demandas_unicas(combos: list[Combinacion]) -> list[Combinacion]:
     return out
 
 
-# Mx lo genera el sismo en Y y My el sismo en X (cargas.py): P-Mx con las combinaciones Y-Y y P-My con las X-X
+# Mx lo genera el sismo que actúa según el eje local 3 (Y) y My, el del 2 (X) (cargas.py): P-Mx con las combinaciones de dirección
+# Y y P-My con las de X
 DIRECCION_DE_EJE = {"x": "Y", "y": "X"}
 
 

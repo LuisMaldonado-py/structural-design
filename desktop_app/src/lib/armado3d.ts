@@ -4,17 +4,18 @@
 // sección b×h bajo la cara superior del nivel. Columnas: barras en toda la altura del entrepiso y estribos /
 // grapas en las cotas del confinamiento, más los del nudo (pórticos: todo el juego; muros: los perimetrales) bajo la losa superior.
 
+import { subidaTramo, trazoFondo } from "../engine/perfilViga";
 import { diamBarra } from "../engine/aceros";
 import { recalcularCapacidad } from "../engine/capacidad";
 import type { EdicionBarra, EdicionEstribo, Edificio, OffsetApoyo, PayloadDiseno, Placa, VigaEdificio } from "../types/beamDTO";
 import type { Armado3DColumna } from "../types/columnaDTO";
 import type { ResultadoAlbanileria } from "../types/albanileriaDTO";
 import {
-  ANCLAJE_HORIZONTAL, GANCHO_HORIZONTAL, centroColumnaAlb, columnasEnMuro, cotasCimiento, diametroAlb, ejeMuroAlb, esMuroAlb,
-  murosPorNivel, nptMuro, panosMuro, posicionesEstribos, seccionAlb, separacionConfinada,
+  ANCLAJE_HORIZONTAL, GANCHO_HORIZONTAL, centroColumnaAlb, columnasEnMuro, cotasCimiento, diametroAlb, ejeMuroAlb, murosFisicos,
+  murosPorNivel, nptMuro, panosMuro, posicionesEstribos, seccionAlb, seccionAlbTL, separacionConfinada,
 } from "./albanileria3d";
 import { dibujoFisico, recalculoFisico } from "./dibujoFisico";
-import { columnaFisica, deNivel, puntoViga as puntoEje } from "./geometria";
+import { columnaFisica, deNivel, puntoViga as puntoEje, topeColumna } from "./geometria";
 import type { P2 } from "./piezasTransversales";
 import { apoyosVigaCim, type ApoyoBase, type ColumnaBase, type CotasCim3D } from "./cimentacion";
 import { barrasDe, estribosVigaCim } from "./planoCimentacion";
@@ -52,7 +53,8 @@ export function refuerzoViga(v: VigaEdificio, p: PayloadDiseno, zTop: number,
                              ediciones: Record<string, EdicionBarra> = {}, edEst: Record<number, EdicionEstribo> = {},
                              ed?: Edificio, offs: Record<string, OffsetApoyo> = {}): Refuerzo3D[] {
   const recDis = recalcularCapacidad(p, ediciones, edEst);
-  const rec = ed ? recalculoFisico(recDis, dibujoFisico(p, v, ed, offs).mapa) : recDis;
+  const dib = ed ? dibujoFisico(p, v, ed, offs) : null, pd = dib?.pVis ?? p;       // en las abscisas que se dibujan
+  const rec = dib ? recalculoFisico(recDis, dib.mapa) : recDis;
   const exc = ed ? v.excentricidad ?? 0 : 0;
   if (ed) zTop += v.dz_superior ?? 0;
   const puntoViga = (vv: VigaEdificio, s: number, n = 0) => puntoEje(vv, s, n + exc);
@@ -74,12 +76,15 @@ export function refuerzoViga(v: VigaEdificio, p: PayloadDiseno, zTop: number,
     for (let k = 0; k < n; k++) {
       const off = n === 1 ? 0 : -ancho / 2 + (ancho * k) / (n - 1);
       const [xa, ya] = puntoViga(v, b.x_inicio, off), [xb, yb] = puntoViga(v, b.x_fin, off);
-      const pts: P3[] = [[xa, ya, z], [xb, yb, z]];
+      // La inferior de una cartela sigue su fondo
+      const sube = b.cara === "inf" ? trazoFondo(pd, b.x_inicio, b.x_fin) : [];
+      const pts: P3[] = sube.length ? sube.map(([x, dz]): P3 => [...puntoViga(v, x, off), z + dz] as P3) : [[xa, ya, z], [xb, yb, z]];
+      const s0 = sube[0]?.[1] ?? 0, s1 = sube[sube.length - 1]?.[1] ?? 0;
       // ganchos de anclaje: pata vertical hacia el interior de la sección, con las puntas alineadas entre capas
       const inset1 = recLibre + dbE + dbM(p.resumen_diseno.corridas[b.cara].diametro) / 2;
       const punta = (g: number) => (b.cara === "sup" ? zTop - inset1 - Math.min(g, H - 2 * inset1) : zTop - H + inset1 + Math.min(g, H - 2 * inset1));
-      if (b.gancho_inicio > 0) pts.unshift([xa, ya, punta(b.gancho_inicio)]);
-      if (b.gancho_fin > 0) pts.push([xb, yb, punta(b.gancho_fin)]);
+      if (b.gancho_inicio > 0) pts.unshift([xa, ya, punta(b.gancho_inicio) + s0]);
+      if (b.gancho_fin > 0) pts.push([xb, yb, punta(b.gancho_fin) + s1]);
       out.push({ ...base, tipo: "longitudinal", db, diametro: b.diametro, puntos: pts, cerrada: false });
     }
   });
@@ -88,8 +93,9 @@ export function refuerzoViga(v: VigaEdificio, p: PayloadDiseno, zTop: number,
     const t = p.tramos_render[e.tramo_idx] ?? tramo0;
     const B = cm(t.b_cm), H = cm(t.h_cm);
     const db = dbM(e.diametro);
-    const hb = B / 2 - recLibre - db / 2, z1 = zTop - recLibre - db / 2, z0 = zTop - H + recLibre + db / 2;
+    const hb = B / 2 - recLibre - db / 2, z1 = zTop - recLibre - db / 2, zF = zTop - H + recLibre + db / 2;
     e.x_estribos.forEach((x) => {
+      const z0 = zF + subidaTramo(pd.tramos_render[e.tramo_idx] ?? t, x);
       const pt = (n: number, z: number): P3 => { const [px, py] = puntoViga(v, x, n); return [px, py, z]; };
       out.push({ ...base, tipo: "estribo", db, diametro: e.diametro, cerrada: true,
         puntos: [pt(-hb, z0), pt(hb, z0), pt(hb, z1), pt(-hb, z1)] });
@@ -104,8 +110,9 @@ export function refuerzoViga(v: VigaEdificio, p: PayloadDiseno, zTop: number,
   (p.suspensiones ?? []).forEach((s) => {
     const t = p.tramos_render[s.tramo_idx] ?? tramo0;
     const B = cm(t.b_cm), H = cm(t.h_cm), db = dbM(s.diametro);
-    const hb = B / 2 - recLibre - db / 2, z1 = zTop - recLibre - db / 2, z0 = zTop - H + recLibre + db / 2;
+    const hb = B / 2 - recLibre - db / 2, z1 = zTop - recLibre - db / 2, zF = zTop - H + recLibre + db / 2;
     s.x_estribos.forEach((x) => {
+      const z0 = zF + subidaTramo(pd.tramos_render[s.tramo_idx] ?? t, x);
       const pt = (n: number, z: number): P3 => { const [px, py] = puntoViga(v, x, n); return [px, py, z]; };
       out.push({ ...base, tipo: "estribo", db, diametro: s.diametro, cerrada: true, puntos: [pt(-hb, z0), pt(hb, z0), pt(hb, z1), pt(-hb, z1)] });
     });
@@ -193,7 +200,7 @@ export function refuerzoEdificio(
       // Columna en su posición física: punto de inserción de ETABS más el movimiento en planta
       const c = ed.columnas.find((q) => q.id === a.id);
       const mov = offsets[a.id] ?? { dx: 0, dy: 0 };
-      out.push(...refuerzoColumna(a, nv.z - nv.altura, nv.z, { dx: mov.dx + (c?.dx_fisico ?? 0), dy: mov.dy + (c?.dy_fisico ?? 0) }, apoyos[a.id]));
+      out.push(...refuerzoColumna(a, nv.z - nv.altura, topeColumna(c, nv.z), { dx: mov.dx + (c?.dx_fisico ?? 0), dy: mov.dy + (c?.dy_fisico ?? 0) }, apoyos[a.id]));
     });
   }
   return out;
@@ -208,10 +215,11 @@ export function refuerzoEdificio(
  * (mallaHorizontal) a la suya. La sección está en cm locales, centrada en `origen` (m) y girada `angulo` (eje 2).
  * `apoyo`: en el primer piso, su zapata: las barras bajan a la parrilla con gancho a 90° hacia la cara del muro en que
  * están (dentro del volado de la zapata), cada elemento de borde lleva los estribos de estribosApoyo y el alma, su acero
- * horizontal en la zona enterrada.
+ * horizontal en la zona enterrada. `tope`: cota del borde superior en cada punto si el muro no llega al nivel (geometria:
+ * topePier); el acero termina en él.
  */
 export function refuerzoPlaca(id: string, label: string, nivel: string, sec: SeccionMuro, zBase: number, zTop: number,
-                              fc = 210, fy = 4200, apoyo?: ApoyoBase): Refuerzo3D[] {
+                              fc = 210, fy = 4200, apoyo?: ApoyoBase, tope?: (x: number, y: number) => number): Refuerzo3D[] {
   const a = (sec.angulo * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a);
   const [ox, oy] = sec.origen;
   const g = (x: number, y: number, z: number): P3 => [ox + cm(x * ca - y * sa), oy + cm(x * sa + y * ca), z];
@@ -256,13 +264,35 @@ export function refuerzoPlaca(id: string, label: string, nivel: string, sec: Sec
       ...base, tipo: "estribo", db: cm(q.db), diametro: D_GRAPA_ALMA, cerrada: false, puntos: q.puntos.map(([x, y]) => g(x, y, z)),
     }));
   });
+  const nVertical = out.length;
   mallaHorizontal(sec, fc, fy).forEach((b) => {
     const p = sec.paneles.find((q) => q.id === b.panel);
     alturas(cm(p?.s_malla_h ?? 20), false).forEach((z) => out.push({
       ...base, tipo: "estribo", db: cm(b.db), diametro: b.d, cerrada: false, puntos: b.puntos.map(([x, y]) => g(x, y, z)),
     }));
   });
-  return out;
+  return tope ? out.flatMap((r, i) => bajoTope(r, tope, zBase, i >= nVertical)) : out;
+}
+
+/** Una pieza de un muro que termina en su borde superior `tope`: las verticales llegan a él, los estribos y grapas que lo
+ *  pasan se quitan y las barras horizontales (`partir`) se cortan donde lo cruzan. */
+function bajoTope(r: Refuerzo3D, tope: (x: number, y: number) => number, zBase: number, partir: boolean): Refuerzo3D[] {
+  const cabe = ([x, y, z]: P3) => z <= tope(x, y) - 0.05 + 1e-6;
+  if (r.tipo === "longitudinal") {
+    const [x, y, z] = r.puntos[r.puntos.length - 1], zt = Math.min(z, tope(x, y));
+    return zt > zBase + 0.05 ? [{ ...r, puntos: [...r.puntos.slice(0, -1), [x, y, zt] as P3] }] : [];
+  }
+  if (r.puntos.every(cabe)) return [r];
+  if (!partir) return [];
+  const pts = r.puntos.flatMap((a, i): P3[] => {
+    const b = r.puntos[i + 1];
+    if (!b) return [a];
+    const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 0.05));
+    return Array.from({ length: n }, (_, k): P3 => [a[0] + ((b[0] - a[0]) * k) / n, a[1] + ((b[1] - a[1]) * k) / n, a[2]]);
+  });
+  const tramos: P3[][] = [[]];
+  pts.forEach((q) => { if (cabe(q)) tramos[tramos.length - 1].push(q); else if (tramos[tramos.length - 1].length) tramos.push([]); });
+  return tramos.filter((t) => t.length > 1).map((puntos) => ({ ...r, puntos }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -356,7 +386,7 @@ export function refuerzoAlbanileria(res: ResultadoAlbanileria, ed: Edificio, off
                                     omitir: Set<string> = new Set(), apoyos: Record<string, ApoyoBase> = {}): Refuerzo3D[] {
   const out: Refuerzo3D[] = [];
   const rec = res.config.recubrimiento, rc = cm(rec), hilada = Math.max(res.config.hilada, 0.05);
-  const muros = res.muros.filter(esMuroAlb), porId = new Map(muros.map((m) => [m.id, m]));
+  const muros = murosFisicos(res, ed, offs), porId = new Map(muros.map((m) => [m.id, m]));
   const nivelDe = (n: string) => ed.niveles.find((q) => q.nombre === n);
   const barra = (base: Pick<Refuerzo3D, "idElemento" | "nombreElemento" | "nivel">, tipo: Refuerzo3D["tipo"], d: string, puntos: P3[]) =>
     out.push({ ...base, elemento: "albanileria", tipo, db: cm(diametroAlb(d)), diametro: d, puntos, cerrada: false });
@@ -372,7 +402,8 @@ export function refuerzoAlbanileria(res: ResultadoAlbanileria, ed: Edificio, off
       const [cx, cy] = f ? [f.x, f.y] : centroColumnaAlb(c, ms);
       const g = (x: number, y: number, z: number): P3 => [cx + cm(x), cy + cm(y), z];
       const base = { idElemento: c.clave, nombreElemento: c.tipo, nivel };
-      const sec = seccionAlb(c.bx, c.by, c.armado.barras, c.estribos.d, rec);
+      const tl = f && seccionAlbTL(f, c.armado.barras, c.estribos.d, rec), rs = seccionAlb(c.bx, c.by, c.armado.barras, c.estribos.d, rec);
+      const sec = tl ?? { barras: rs.barras, estribos: [rs.estribo.puntos] };
       // Patas a lo largo del muro y hacia su interior: quedan dentro del cimiento corrido (o de su zapata) y de la solera
       const { u } = ejeMuroAlb(m), q = m.columnas.find((k) => k.clave === c.clave), sentido = q && q.s > m.L / 2 ? -1 : 1;
       const cotas = cotasCimiento(m), arriba = nivel === ultimo;
@@ -386,13 +417,13 @@ export function refuerzoAlbanileria(res: ResultadoAlbanileria, ed: Edificio, off
         barra(base, "longitudinal", b.d, pts);
       });
       const za = npt + (cotas?.ladrillo ?? 0), hs = Math.max(...ms.map((k) => k.solera.h / 100));
-      const estribo = simplificar(sec.estribo.puntos, 0.25);
+      const estribos = sec.estribos.map((q) => simplificar(q, 0.25));
       const zs = posicionesEstribos(c.estribos.texto, npt + m.hp - hs - za).map((s) => za + s);
       // Primer piso: bajo el ladrillo, a la separación de su zona confinada; en el cimiento, dos de montaje (en su zapata, a ≤ s)
       // E.070 8.6.3-a.3: en el sobrecimiento @ 10 cm como máximo y 2 más en la unión con la solera
       const e = ap ? estribosApoyo(ap, za, zs[0] ?? za, Math.min(separacionConfinada(c.estribos.texto), 0.10)) : null;
       const zSol = npt + m.hp - hs, nudo = hs > 0 ? [zSol + hs / 3, zSol + (2 * hs) / 3] : [];
-      [...(e ? [...e.apoyo, ...e.enterrados] : []), ...zs, ...nudo].forEach((z) => barra(base, "estribo", c.estribos.d, estribo.map(([x, y]) => g(x, y, z))));
+      [...(e ? [...e.apoyo, ...e.enterrados] : []), ...zs, ...nudo].forEach((z) => estribos.forEach((q) => barra(base, "estribo", c.estribos.d, q.map(([x, y]) => g(x, y, z)))));
     });
   });
 

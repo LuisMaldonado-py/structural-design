@@ -16,8 +16,10 @@ El resultado es un diccionario 100% serializable a JSON.
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -35,6 +37,7 @@ from .tramo_continuo import TramoContinuo, curvas_tramo
 if TYPE_CHECKING:
     from .viga_continua import VigaContinua
 
+PUNTA_RECTA = ("recto", MODO_PASANTE)     # extremos que se desarrollan desde su punta
 TOL_AS = 1.0e-3       # cm²
 TOL_M = 1.0e-3        # tonf-m
 redondear_arriba = CalculadorCortesTeoricos.redondear_multiplo_05
@@ -130,6 +133,11 @@ class DatosTramo:
 
 def _limpiar(obj: Any) -> Any:
     """Convierte recursivamente tipos numpy a tipos nativos JSON."""
+    tipo = type(obj)                    # lo más frecuente primero: números y textos ya nativos
+    if tipo is float:
+        return obj if math.isfinite(obj) else None
+    if tipo is str or tipo is int or tipo is bool or obj is None:
+        return obj
     if isinstance(obj, dict):
         return {str(k): _limpiar(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -170,6 +178,7 @@ class DetalladorContinuo:
         self._cargar_armado_fijo(armado_fijo or {})
         self.verificaciones: List[Dict[str, Any]] = []
         self.datos: List[DatosTramo] = []
+        self._vistas: Dict[Tuple[int, float], DatosTramo] = {}      # secciones locales de los tramos acartelados (_dt_en)
         self.corridas: Dict[str, Dict[str, Any]] = {}
         self.nudos: Dict[str, List[Dict[str, Any]]] = {"sup": [], "inf": []}
         self.balancines: List[Dict[str, Any]] = []
@@ -218,9 +227,26 @@ class DetalladorContinuo:
         return sum(b.area for b in bs)
 
     def _as_fijas_cara(self, apoyo_idx: int, lado_nudo: str, cara: str) -> float:
-        """As de las barras fijas que cruzan la cara del apoyo hacia el tramo de ese lado."""
+        """As de las barras fijas que cruzan la cara del apoyo hacia el tramo de ese lado y ya desarrollan fy en ella: una que entra
+        menos que su Ld no reemplaza al bastón que la cara necesita (en un voladizo el largo lo limita la punta: cuenta)."""
         a = self.viga.apoyos[apoyo_idx]
-        return self._as_fijas(cara, a.x_fin, +1) if lado_nudo == "der" else self._as_fijas(cara, a.x_inicio, -1)
+        x, hacia = (a.x_fin, 1) if lado_nudo == "der" else (a.x_inicio, -1)
+        t = self.viga.tramo_der_de(a) if hacia > 0 else self.viga.tramo_izq_de(a)
+        voladizo = t is not None and (t.apoyo_izq.es_libre or t.apoyo_der.es_libre)
+        return sum(b.area for b in self.fijas if b.cara == cara and self._cruza_cara(b, x, hacia)
+                   and (voladizo or self._desarrollo(b, x) >= 1.0 - 1.0e-6))
+
+    @staticmethod
+    def _cruza_cara(b: BarraDetallada, x: float, hacia: int) -> bool:
+        """La barra pasa por la cara en x y sigue dentro del tramo (hacia = +1 a la derecha, −1 a la izquierda)."""
+        return b.x_inicio <= x + 1.0e-6 and b.x_fin >= x - 1.0e-6 and (b.x_fin > x + 0.01 if hacia > 0 else b.x_inicio < x - 0.01)
+
+    def _desarrollo(self, b: BarraDetallada, x: float) -> float:
+        """Fracción de fy que la barra desarrolla en x: lineal en Ld desde cada punta recta (E.060 12.2), como en la app."""
+        dt = min(self.datos, key=lambda q: max(0.0, q.tramo.x_inicio_global - x, x - q.tramo.x_fin_global))
+        ld = dt.calc.calcular_ld_e060(TABLA_ACEROS[b.diametro]["diam"], self._es_barra_superior_ld(dt, b.cara)) / 100.0
+        largos = ([x - b.x_inicio] if b.anclaje_inicio in PUNTA_RECTA else []) + ([b.x_fin - x] if b.anclaje_fin in PUNTA_RECTA else [])
+        return min([1.0] + [max(0.0, q) / ld for q in largos])
 
     def _n_fijas_cara(self, apoyo_idx: int, lado_nudo: str, cara: str) -> int:
         """Número de barras fijas que cruzan la cara del apoyo hacia el tramo de ese lado."""
@@ -229,6 +255,48 @@ class DetalladorContinuo:
         bs = [b for b in self.fijas if b.cara == cara and b.x_inicio <= x + 1.0e-6 and b.x_fin >= x - 1.0e-6
               and (b.x_fin > x + 0.01 if hacia > 0 else b.x_inicio < x - 0.01)]
         return sum(b.cantidad for b in bs)
+
+    # Peralte variable (cartelas)
+    def _dt_en(self, dt: DatosTramo, x: float) -> DatosTramo:
+        """El tramo con la sección de la abscisa local x: con ella, h, d, As mín, ϕMn y ϕVc son los de ese punto. En un
+        tramo de sección constante es el mismo objeto."""
+        base = self.datos[dt.tramo.indice]
+        if not base.tramo.variable:
+            return dt
+        clave = (base.tramo.indice, round(min(max(x, 0.0), base.tramo.L_n), 3))
+        if clave not in self._vistas:
+            t = copy.copy(base.tramo)
+            t.seccion = base.tramo.seccion_en(clave[1])
+            flex = copy.copy(base.flex)
+            flex.sec = t.seccion
+            self._vistas[clave] = DatosTramo(t, flex, base.calc, SelectorVarillas(t.b, t.seccion.rec_libre, base.db_estribo), base.curvas, base.db_estribo)
+        return self._vistas[clave]
+
+    def _dt_cara(self, dt: DatosTramo, lado: str) -> DatosTramo:
+        """El tramo con la sección de su cara ('izq' | 'der')."""
+        return self._dt_en(dt, 0.0 if lado == "izq" else dt.tramo.L_n)
+
+    def _dt_minimo(self, dt: DatosTramo) -> DatosTramo:
+        """El tramo con la sección de menor peralte."""
+        p = dt.tramo.perfil
+        return dt if p is None else self._dt_en(dt, float(p[int(np.argmin(p[:, 1])), 0]))
+
+    def _zona_apoyo(self, t: TramoContinuo, lado: str) -> np.ndarray:
+        """Abscisas locales que cubre el acero del apoyo de ese lado: todo un voladizo o el tercio de un vano."""
+        fin = t.L_n if (t.apoyo_izq.es_libre or t.apoyo_der.es_libre) else t.L_n / 3.0
+        xs = np.linspace(0.0, fin, 31)
+        return xs if lado == "izq" else t.L_n - xs
+
+    def _demanda_equivalente(self, dt: DatosTramo, cara: str, As: float, n_capas: int, db_long: float, cap: float) -> np.ndarray:
+        """Diagrama de momentos de una cartela llevado a la capacidad ``cap`` de una sección: Mu(x)·cap/ϕMn(x), con ϕMn(x)
+        del mismo acero en la sección de cada punto. Donde pasa de ``cap``, ese acero no alcanza."""
+        c = dt.curvas
+        demanda = c["Mneg_dis"] if cara == "sup" else c["Mpos_dis"]
+        if not dt.tramo.variable:
+            return demanda
+        xs = np.linspace(0.0, dt.tramo.L_n, 41)
+        caps = [max(1.0e-3, self._phiMn(self._dt_en(dt, float(x)), cara, As, n_capas, db_long)) for x in xs]
+        return demanda * cap / np.interp(c["x"], xs, caps)
 
     # Utilidades
     def _peralte(self, dt: DatosTramo, n_capas: int, db_long: float) -> float:
@@ -286,7 +354,7 @@ class DetalladorContinuo:
     def _cambia_peralte(self, apoyo: NudoApoyo) -> bool:
         """Apoyo interior entre dos tramos de distinto peralte (más de 1 cm)."""
         ti, td = self.viga.tramo_izq_de(apoyo), self.viga.tramo_der_de(apoyo)
-        return ti is not None and td is not None and abs(ti.h - td.h) > 1.0
+        return ti is not None and td is not None and abs(ti.h_cara("der") - td.h_cara("izq")) > 1.0
 
     def _anclaje_placa(self, apoyo: NudoApoyo, dts: Sequence[DatosTramo], db_cm: float, cara: str) -> Tuple[str, float]:
         """(modo, longitud dentro del muro en m) de una barra de diámetro db que llega a una placa interior por sus lados."""
@@ -367,6 +435,12 @@ class DetalladorContinuo:
             volado = dt.tramo.apoyo_izq.es_libre or dt.tramo.apoyo_der.es_libre
             for cara, M in (("sup", 0.0 if volado else c["Mneg_cen"]), ("inf", c["k2"] * c["Mmax_caras"])):
                 As_calc = max(0.0, dt.flex.disenar_seccion(M, d1)["As_calc"])
+                if dt.tramo.variable:      # cartela: el mayor As de la zona, cada punto con su sección
+                    L = dt.tramo.L_n
+                    for x in np.linspace(L / 3.0, 2.0 * L / 3.0, 11) if cara == "sup" else np.linspace(0.0, L, 21):
+                        dx = self._dt_en(dt, float(x))
+                        Mx = M if cara == "inf" or volado else float(np.interp(x, c["x"], c["Mneg_dis"]))
+                        As_calc = max(As_calc, dx.flex.disenar_seccion(Mx, self._peralte(dx, 1, db_ref))["As_calc"])
                 req[cara] = max(req[cara], As_calc, dt.flex.As_min_exigido(As_calc, d1))
 
         # Donde el usuario quitó un bastón o un balancín no se pone otro: lo que falte ahí lo cubre la corrida
@@ -375,12 +449,12 @@ class DetalladorContinuo:
             for t, lado, x, hacia in ((self.viga.tramo_izq_de(a), "der", a.x_inicio, -1), (self.viga.tramo_der_de(a), "izq", a.x_fin, +1)):
                 if t is None:
                     continue
-                dt = self.datos[t.indice]
+                dt = self._dt_cara(self.datos[t.indice], lado)
                 M = dt.curvas[("Mneg_" if cara == "sup" else "Mpos_") + lado]
                 As = dt.flex.disenar_seccion(M, self._peralte(dt, 1, db_ref))["As_req"] - self._as_fijas(cara, x, hacia)
                 req[cara] = max(req[cara], As)
         for k in self.sin_balancin:
-            dt = self.datos[k]
+            dt = self._dt_en(self.datos[k], float(self.datos[k].curvas["x_Mpos_cen"]))
             x = dt.tramo.x_inicio_global + float(dt.curvas["x_Mpos_cen"])
             As = dt.flex.disenar_seccion(dt.curvas["Mpos_cen"], self._peralte(dt, 1, db_ref))["As_req"] - self._as_fijas("inf", x)
             req["inf"] = max(req["inf"], As)
@@ -398,7 +472,7 @@ class DetalladorContinuo:
                 sel = dt_crit.selector.seleccionar_corrida_optima(req[cara], cfg.diametros_corridas, s_max)
                 # Se eligió con el peralte de la barra más delgada; con la elegida (d algo menor) se revisa la regla k2 de
                 # la verificación (ϕMn ≥ k2·Mu máx en las caras) y, si queda corta, se vuelve a elegir
-                for dt in self.datos:
+                for dt in map(self._dt_minimo, self.datos):
                     objetivo = dt.curvas["k2"] * max(abs(dt.curvas[f"{s}_{l}"]) for s in ("Mneg", "Mpos") for l in ("izq", "der"))
                     d_sel = self._peralte(dt, 1, sel["db"])
                     if objetivo > 0 and dt.flex.calcular_phiMn_exacto(sel["area"], d_sel, 0.0, dt.tramo.h - d_sel) < objetivo - TOL_M:
@@ -418,7 +492,7 @@ class DetalladorContinuo:
         for cara in ("sup", "inf"):
             self.corridas[cara]["phiMn_por_tramo"] = [self._phiMn(dt, cara, self.corridas[cara]["area"], 1,
                                                                   self.corridas[cara]["db"])
-                                                      for dt in self.datos]
+                                                      for dt in map(self._dt_minimo, self.datos)]
             self.corridas[cara]["barras_fisicas"] = self._barras_corridas(cara)
             if cara in self.corrida_fija:
                 for b in self.barras:
@@ -449,7 +523,7 @@ class DetalladorContinuo:
             ti, td = self.viga.tramo_izq_de(a), self.viga.tramo_der_de(a)
             if ti is None or td is None:
                 continue
-            if cara == "inf" and abs(ti.h - td.h) > 1.0:
+            if cara == "inf" and self._cambia_peralte(a):
                 disp = max(0.0, a.ancho - REC_ANCLAJE_APOYO)
                 ld = redondear_arriba(self.datos[ti.indice].calc.calcular_ld_e060(sel["db"], False) / 100.0)
                 anclajes[a.indice] = (MODO_ANCLADO_LD, ld, ld) if ld <= disp + 1.0e-9 else (MODO_ANCLADO_GANCHO, disp, disp)
@@ -509,9 +583,9 @@ class DetalladorContinuo:
         t_izq = self.viga.tramo_izq_de(apoyo)
         t_der = self.viga.tramo_der_de(apoyo)
         if t_izq is not None:
-            lados.append(("izq", self.datos[t_izq.indice], "der"))
+            lados.append(("izq", self._dt_cara(self.datos[t_izq.indice], "der"), "der"))
         if t_der is not None:
-            lados.append(("der", self.datos[t_der.indice], "izq"))
+            lados.append(("der", self._dt_cara(self.datos[t_der.indice], "izq"), "izq"))
         return lados
 
     def _momento_cara(self, dt: DatosTramo, lado_tramo: str, cara: str) -> float:
@@ -529,6 +603,15 @@ class DetalladorContinuo:
         otra = "inf" if cara == "sup" else "sup"
         ds = dt.flex.disenar_seccion(M, d, d_comp=dt.tramo.h - self._d_corrida(dt, otra))
         ds["n_capas"] = n_capas
+        if dt.tramo.variable:
+            # Cartela: lejos de la cara el momento baja, pero también el peralte. El bastón cubre el mayor As de su zona
+            c = dt.curvas
+            for x in self._zona_apoyo(dt.tramo, lado_tramo):
+                dx = self._dt_en(dt, float(x))
+                Mx = float(np.interp(x, c["x"], c["Mneg_dis" if cara == "sup" else "Mpos_dis"]))
+                r = dx.flex.disenar_seccion(Mx, self._peralte(dx, n_capas, db_long), d_comp=dx.tramo.h - self._d_corrida(dx, otra))
+                ds["As_req"] = max(ds["As_req"], r["As_calc"])
+                ds["suficiente"] = ds["suficiente"] and r["suficiente"]
         return ds
 
     def _seleccionar_para_lados(self, lados: Sequence[Tuple[str, DatosTramo, str]], cara: str, apoyo_idx: Optional[int] = None
@@ -539,6 +622,9 @@ class DetalladorContinuo:
         """
         corr = self.corridas[cara]
         fijas = {ln: (self._as_fijas_cara(apoyo_idx, ln, cara) if apoyo_idx is not None else 0.0) for ln, _, _ in lados}
+        # Para el As máx cuentan todas las que cruzan la cara, desarrolladas o no
+        cruzan = {ln: (self._as_fijas(cara, self.viga.apoyos[apoyo_idx].x_fin if ln == "der" else self.viga.apoyos[apoyo_idx].x_inicio,
+                                      1 if ln == "der" else -1) if apoyo_idx is not None else 0.0) for ln, _, _ in lados}
         # Las barras fijas ocupan sitio en la capa: cuentan junto a la corrida para decidir si hace falta otra capa
         n_base = corr["cantidad"] + (max(self._n_fijas_cara(apoyo_idx, ln, cara) for ln, _, _ in lados)
                                      if apoyo_idx is not None else 0)
@@ -551,11 +637,16 @@ class DetalladorContinuo:
         dt_gob = max(lados, key=lambda item: req[item[0]]["As_req"])[1]
         otra = "inf" if cara == "sup" else "sup"
 
+        topes: Dict[Tuple[int, float], float] = {}      # cientos de combinaciones, pocas parejas (capas, db)
+
         def tope(capas: int, db_comb: float) -> float:
             """As adicional máximo para no pasar el As máx en ningún lado (con el d de esas capas y A' = corrida opuesta)."""
             db = max(corr["db"], db_comb)
-            return min(self._As_max(dt, self._peralte(dt, capas, db), self.corridas[otra]["area"], dt.tramo.h - self._d_corrida(dt, otra))
-                       - fijas[ln] for ln, dt, _ in lados) - corr["area"]
+            if (capas, db) not in topes:
+                topes[capas, db] = min(
+                    self._As_max(dt, self._peralte(dt, capas, db), self.corridas[otra]["area"], dt.tramo.h - self._d_corrida(dt, otra))
+                    - cruzan[ln] for ln, dt, _ in lados) - corr["area"]
+            return topes[capas, db]
         sel = dt_gob.selector.seleccionar_adicional(As_adic, self.cfg.diametros_bastones, n_base,
                                                     max_diametros=self.cfg.max_escalones, tope=tope)
         if sel is not None and sel["capas"] >= 2:
@@ -621,7 +712,12 @@ class DetalladorContinuo:
         demanda = c["Mneg_dis"] if cara == "sup" else c["Mpos_dis"]
         cap_base = self._phiMn(dt, cara, As_base, n_capas if As_base > self.corridas[cara]["area"] else 1,
                                db_long_max)
-        x_teo = dt.calc.corte_teorico_desde_cara(c["x"], demanda, cap_base, lado_tramo, t.L_n)
+        if t.variable:
+            demanda = self._demanda_equivalente(dt, cara, As_base, n_capas if As_base > self.corridas[cara]["area"] else 1,
+                                                db_long_max, cap_base)
+            x_teo = self._ultimo_corte(c["x"], demanda, cap_base, lado_tramo, t)
+        else:
+            x_teo = dt.calc.corte_teorico_desde_cara(c["x"], demanda, cap_base, lado_tramo, t.L_n)
         d_ef = self._peralte(dt, n_capas, db_long_max)
         ld = dt.calc.calcular_ld_e060(db_cm, self._es_barra_superior_ld(dt, cara))
         coef = cfg.coef_baston_sup if cara == "sup" else 0.0
@@ -650,6 +746,14 @@ class DetalladorContinuo:
             res["notas"].append(f"Corte a menos de {cfg.distancia_minima_extender_gancho:.2f} m de la cara opuesta: "
                                 "se lleva la barra hasta el apoyo adyacente y se ancla.")
         return res
+
+    def _ultimo_corte(self, x: np.ndarray, demanda: np.ndarray, cap: float, lado: str, t: TramoContinuo) -> float:
+        """Como ``corte_teorico_desde_cara`` en una cartela: la distancia desde la cara hasta el último punto de la zona del
+        apoyo donde la demanda pasa de la capacidad (con d variable puede volver a pasarla lejos de la cara)."""
+        s = x if lado == "izq" else t.L_n - x
+        zona = s <= float(np.max(np.abs(self._zona_apoyo(t, "izq")))) + 1.0e-9
+        pasan = s[zona & (demanda > cap)]
+        return float(np.max(pasan)) if pasan.size else 0.0
 
     def _tope_baston(self, dt: DatosTramo, lado_tramo: str, L: float) -> float:
         """Largo final (m, desde la cara) según la cara opuesta. Punta de un voladizo enfrente: es como una articulación
@@ -928,7 +1032,10 @@ class DetalladorContinuo:
         corr = self.corridas["inf"]
         # Las barras fijas del usuario que cruzan el centro también resisten
         As_f = self._as_fijas("inf", t.x_inicio_global + float(c["x_Mpos_cen"]))
-        cap = self._phiMn(dt, "inf", corr["area"] + As_f, 1, corr["db"]) if As_f > 0 else corr["phiMn_por_tramo"][t.indice]
+        if t.variable:          # la sección del punto más exigido
+            dt = self._dt_en(dt, float(c["x_Mpos_cen"]))
+            t = dt.tramo
+        cap = self._phiMn(dt, "inf", corr["area"] + As_f, 1, corr["db"]) if As_f > 0 or t.variable else corr["phiMn_por_tramo"][t.indice]
         M_cen = c["Mpos_cen"]
         M_cara = max(self._momento_cara(dt, "izq", "inf"), self._momento_cara(dt, "der", "inf"))
         dominado = "gravedad" if M_cen >= M_cara else "sismo"
@@ -973,7 +1080,8 @@ class DetalladorContinuo:
         d_ef = self._peralte(dt, sel["capas"], max(corr["db"], db))
 
         x_max = c["x_Mpos_cen"]
-        cruces = dt.calc.interseccion_curva_capacidad(c["x"], c["Mpos_dis"], cap)
+        cruces = dt.calc.interseccion_curva_capacidad(
+            c["x"], self._demanda_equivalente(dt, "inf", corr["area"] + As_f, 1, corr["db"], cap), cap)
         x_a = max([xc for xc in cruces if xc < x_max], default=0.0)
         x_b = min([xc for xc in cruces if xc > x_max], default=t.L_n)
         le = max(d_ef, 12.0 * db) / 100.0
@@ -1074,9 +1182,12 @@ class DetalladorContinuo:
                 # El tramo del que viene la barra a ese extremo (no el vecino al otro lado del apoyo donde se ancla)
                 t_ini = next((q for q in tramos if q.x_fin_global > b.x_inicio + 1.0e-6), tramos[-1])
                 t_fin = next((q for q in reversed(tramos) if q.x_inicio_global < b.x_fin - 1.0e-6), tramos[0])
-                for clave, t in (("gancho_inicio", t_ini), ("gancho_fin", t_fin)):
-                    if getattr(b, clave) > PATA_GANCHO_CHATA and self.cfg.es_chata(t.h):
-                        setattr(b, clave, PATA_GANCHO_CHATA)
+                for clave, t, lado in (("gancho_inicio", t_ini, "izq"), ("gancho_fin", t_fin, "der")):
+                    if getattr(b, clave) > PATA_GANCHO_CHATA and self.cfg.es_chata(t.h_cara(lado)):
+                        pata = PATA_GANCHO_CHATA
+                        if t.variable:          # punta de la cartela: la pata cabe entre los recubrimientos
+                            pata = min(pata, max(0.10, redondear_abajo((t.h_cara(lado) - 2.0 * t.seccion.rec_libre) / 100.0)))
+                        setattr(b, clave, pata)
                 b.longitud_total = redondear_arriba(b.x_fin - b.x_inicio + b.gancho_inicio + b.gancho_fin)
         for clave in ("gancho_inicio", "gancho_fin"):
             for cara in ("sup", "inf"):
@@ -1220,6 +1331,7 @@ class DetalladorContinuo:
 
     def _cap_cara(self, dt: DatosTramo, lado_tramo: str, cara: str) -> Tuple[float, float, float]:
         """(ϕMn, As, As máx) de una cara del tramo con todo lo que la cruza, como _capacidades_caras y _verificar."""
+        dt = self._dt_cara(dt, lado_tramo)
         t = dt.tramo
         apoyo, lado_nudo = (t.apoyo_izq, "der") if lado_tramo == "izq" else (t.apoyo_der, "izq")
         otra = "inf" if cara == "sup" else "sup"
@@ -1318,8 +1430,78 @@ class DetalladorContinuo:
         bs = [b for b in self.barras if b.cara == cara and b.x_inicio <= x <= b.x_fin]
         if not bs:
             return 0.0
+        dt = self._dt_en(dt, x - dt.tramo.x_inicio_global)
         return self._phiMn(dt, cara, sum(b.area for b in bs), max(b.capa for b in bs),
                            max(TABLA_ACEROS[b.diametro]["diam"] for b in bs))
+
+    def _asegurar_ld_en_caras(self) -> bool:
+        """
+        E.060 12.10.3 y 12.11: la barra que una cara necesita entra al tramo al menos Ld, y max(d, 12·db) más allá del corte
+        teórico. Cada bastón propio ya nace así; falta la barra que llega del tramo vecino (bastón o balancín), que pasa el
+        apoyo solo hasta completar Ld desde la cara por donde entró: si sin ella no se cubre el diagrama, se alarga.
+        True si alargó alguna.
+        """
+        alargo = False
+        for dt in self.datos:
+            t = dt.tramo
+            if t.apoyo_izq.es_libre or t.apoyo_der.es_libre:
+                continue
+            for lado, x0, s in (("izq", t.x_inicio_global, 1), ("der", t.x_fin_global, -1)):
+                for b in [q for q in self.barras if not q.fija and not q.tipo.startswith("CORRIDA") and self._cruza_cara(q, x0, s)]:
+                    if (b.anclaje_fin if s > 0 else b.anclaje_inicio) not in PUNTA_RECTA:
+                        continue
+                    db = TABLA_ACEROS[b.diametro]["diam"]
+                    ld = dt.calc.calcular_ld_e060(db, self._es_barra_superior_ld(dt, b.cara))
+                    L = (b.x_fin - x0) * s if s > 0 else (b.x_inicio - x0) * s
+                    if L >= ld / 100.0 - 1.0e-6 or L >= t.L_n - 1.0e-6:
+                        continue
+                    x_teo = self._corte_sin(dt, lado, b)
+                    if x_teo is None:
+                        continue            # la cara no la necesita: basta lo que pasa del apoyo
+                    d = self._peralte(self._dt_cara(dt, lado), b.capa, db)
+                    L_req = dt.calc.longitud_baston(x_teo, d, db, ld, 0.0, "envolvente_exacta", False)["L_final"]
+                    self._alargar(b, dt, lado, self._tope_baston(dt, lado, L_req))
+                    alargo = True
+        return alargo
+
+    def _corte_sin(self, dt: DatosTramo, lado: str, b: BarraDetallada) -> Optional[float]:
+        """Distancia (m) desde la cara hasta donde las demás barras, con lo que desarrollan, ya cubren el diagrama sin ``b``;
+        None si lo cubren desde la cara."""
+        t, s = dt.tramo, 1 if lado == "izq" else -1
+        x0 = t.x_inicio_global if s > 0 else t.x_fin_global
+        demanda = dt.curvas["Mneg_dis" if b.cara == "sup" else "Mpos_dis"]
+        for k in range(int(t.L_n / 2.0 / 0.05) + 1):
+            x = x0 + s * 0.05 * k
+            xl = min(max(x - t.x_inicio_global, 0.0), t.L_n)
+            Mu = self._mu_cara(dt, lado, b.cara) if k == 0 else float(np.interp(xl, dt.curvas["x"], demanda))
+            otras = [q for q in self.barras if q is not b and q.cara == b.cara and q.x_inicio <= x + 1.0e-6 and q.x_fin >= x - 1.0e-6]
+            As = sum(q.area * self._desarrollo(q, x) for q in otras)
+            cap = self._phiMn(self._dt_en(dt, xl), b.cara, As, max([1] + [q.capa for q in otras]),
+                              max([self.corridas[b.cara]["db"]] + [TABLA_ACEROS[q.diametro]["diam"] for q in otras])) if As > 0.0 else 0.0
+            if cap >= Mu - TOL_M:
+                return None if k == 0 else 0.05 * k
+        return t.L_n / 2.0
+
+    def _alargar(self, b: BarraDetallada, dt: DatosTramo, lado: str, L: float) -> None:
+        """Lleva la punta de la barra que entra por la cara ``lado`` del tramo hasta L (m); si llega a la cara opuesta, se ancla
+        en ese apoyo."""
+        t = dt.tramo
+        ancla, pata = "recto", 0.0
+        x = t.x_inicio_global + L if lado == "izq" else t.x_fin_global - L
+        if L >= t.L_n - 1.0e-9:
+            ld = redondear_arriba(dt.calc.calcular_ld_e060(TABLA_ACEROS[b.diametro]["diam"], self._es_barra_superior_ld(dt, b.cara)) / 100.0)
+            x, ancla, pata = self._anclar_en_apoyo(t.apoyo_der if lado == "izq" else t.apoyo_izq, "der" if lado == "izq" else "izq",
+                                                   TABLA_ACEROS[b.diametro]["diam"], b.cara, ld)
+        if lado == "izq":
+            b.x_fin, b.anclaje_fin, b.gancho_fin = round(x, 4), ancla, pata
+            if b.apoyo_idx is not None:
+                b.L_der, b.apoyo_der_idx = round(L, 4), (None if t.apoyo_izq.indice == b.apoyo_idx else t.apoyo_izq.indice)
+        else:
+            b.x_inicio, b.anclaje_inicio, b.gancho_inicio = round(x, 4), ancla, pata
+            if b.apoyo_idx is not None:
+                b.L_izq, b.apoyo_izq_idx = round(L, 4), (None if t.apoyo_der.indice == b.apoyo_idx else t.apoyo_der.indice)
+        b.longitud_total = redondear_arriba(b.x_fin - b.x_inicio + b.gancho_inicio + b.gancho_fin)
+        b.notas.append("Entra su Ld desde la cara del apoyo, que la necesita (E.060 12.10.3 y 12.11).")
 
     def _quitar_bastones_cubiertos(self) -> None:
         """
@@ -1555,12 +1737,14 @@ class DetalladorContinuo:
             for lado_tramo, apoyo, lado_nudo in (("izq", t.apoyo_izq, "der"), ("der", t.apoyo_der, "izq")):
                 As_s, cap_s, db_s = self._as_instalado_cara(apoyo.indice, lado_nudo, "sup")
                 As_i, cap_i, db_i = self._as_instalado_cara(apoyo.indice, lado_nudo, "inf")
-                d_s = self._peralte(dt, cap_s, db_s)
-                d_i = self._peralte(dt, cap_i, db_i)
+                dl = self._dt_cara(dt, lado_tramo)          # la sección de la cara (en una cartela no es la del centro)
+                h = dl.tramo.h
+                d_s = self._peralte(dl, cap_s, db_s)
+                d_i = self._peralte(dl, cap_i, db_i)
                 info[lado_tramo] = {
-                    "As_sup": As_s, "As_inf": As_i, "d_sup": d_s, "d_inf": d_i,
-                    "phiMn_sup": dt.flex.calcular_phiMn_exacto(As_s, d_s, As_i, t.h - d_i),
-                    "phiMn_inf": dt.flex.calcular_phiMn_exacto(As_i, d_i, As_s, t.h - d_s),
+                    "As_sup": As_s, "As_inf": As_i, "d_sup": d_s, "d_inf": d_i, "h": h,
+                    "phiMn_sup": dl.flex.calcular_phiMn_exacto(As_s, d_s, As_i, h - d_i),
+                    "phiMn_inf": dl.flex.calcular_phiMn_exacto(As_i, d_i, As_s, h - d_s),
                     "Mu_neg": dt.curvas["Mneg_" + lado_tramo], "Mu_pos": dt.curvas["Mpos_" + lado_tramo],
                     # Las mismas barras que suman el As, también las que vienen de corrido de otro apoyo
                     "bastones_sup": texto_bastones(self._barras_en_cara(apoyo.indice, lado_nudo, "sup")),
@@ -1572,18 +1756,20 @@ class DetalladorContinuo:
             As_cen = sum(b.area for b in bs_cen) if bs_cen else self.corridas["inf"]["area"]
             capas_cen = max([1] + [b.capa for b in bs_cen])
             db_cen = max([self.corridas["inf"]["db"]] + [TABLA_ACEROS[b.diametro]["diam"] for b in bs_cen])
-            d_cen = self._peralte(dt, capas_cen, db_cen)
+            dc = self._dt_en(dt, float(dt.curvas["x_Mpos_cen"]))
+            d_cen = self._peralte(dc, capas_cen, db_cen)
             # Arriba, al centro de la luz: lo que sobra ahí también cubre torsión
             x_med = 0.5 * (t.x_inicio_global + t.x_fin_global)
             sup_cen = [b for b in self.barras if b.cara == "sup" and b.x_inicio <= x_med <= b.x_fin]
             info["centro"] = {
                 "As_sup": sum(b.area for b in sup_cen), "Mu_neg": dt.curvas["Mneg_cen"],
-                "d_sup": self._peralte(dt, max([1] + [b.capa for b in sup_cen]),
+                "h": dc.tramo.h,
+                "d_sup": self._peralte(self._dt_en(dt, 0.5 * t.L_n), max([1] + [b.capa for b in sup_cen]),
                                        max([self.corridas["sup"]["db"]] + [TABLA_ACEROS[b.diametro]["diam"] for b in sup_cen])),
                 "As_inf": As_cen, "d_inf": d_cen, "Mu_pos": dt.curvas["Mpos_cen"],
                 "bastones_inf": texto_bastones(bs_cen),
-                "phiMn_inf": dt.flex.calcular_phiMn_exacto(As_cen, d_cen, self.corridas["sup"]["area"],
-                                                           t.h - self._d_corrida(dt, "sup")),
+                "phiMn_inf": dc.flex.calcular_phiMn_exacto(As_cen, d_cen, self.corridas["sup"]["area"],
+                                                           dc.tramo.h - self._d_corrida(dc, "sup")),
             }
             self.caras.append(info)
 
@@ -1591,12 +1777,11 @@ class DetalladorContinuo:
         """(en alguna cara, al centro): el acero colocado en tracción, sin A', no resiste el Mu de diseño."""
         if not self.cfg.considerar_as_compresion:
             return False, False
-        h = dt.tramo.h
-        sin_comp = lambda As, d: dt.flex.calcular_phiMn_exacto(As, d, 0.0, h - d)  # noqa: E731
-        en_cara = any(abs(caras[l]["Mu_neg"]) > sin_comp(caras[l]["As_sup"], caras[l]["d_sup"]) + 1.0e-3 or
-                      abs(caras[l]["Mu_pos"]) > sin_comp(caras[l]["As_inf"], caras[l]["d_inf"]) + 1.0e-3 for l in ("izq", "der"))
+        sin_comp = lambda As, d, h: dt.flex.calcular_phiMn_exacto(As, d, 0.0, h - d)  # noqa: E731
+        en_cara = any(abs(caras[l]["Mu_neg"]) > sin_comp(caras[l]["As_sup"], caras[l]["d_sup"], caras[l]["h"]) + 1.0e-3 or
+                      abs(caras[l]["Mu_pos"]) > sin_comp(caras[l]["As_inf"], caras[l]["d_inf"], caras[l]["h"]) + 1.0e-3 for l in ("izq", "der"))
         c = caras["centro"]
-        return en_cara, abs(c["Mu_pos"]) > sin_comp(c["As_inf"], c["d_inf"]) + 1.0e-3
+        return en_cara, abs(c["Mu_pos"]) > sin_comp(c["As_inf"], c["d_inf"], c["h"]) + 1.0e-3
 
     # 6. Estribos por capacidad
     def _disenar_estribos(self, dt: DatosTramo) -> Dict[str, Any]:
@@ -1748,10 +1933,149 @@ class DetalladorContinuo:
                 "Vu_resto": Vu_resto,
                 "phiVn_resto": PHI_CORTE * (res_v["Vc"] + (0.0 if res["viga_chata"] else min(res_v["Vs_max"], Av * t.materiales.fy * d_corte / Snc / 1000.0))),
             })
+        if t.variable:
+            orden = [n for n in sorted(cfg.diametros_estribos, key=lambda d: TABLA_ACEROS[d]["area"])
+                     if TABLA_ACEROS[n]["diam"] >= res.get("db_est_min", 0.0) - 1.0e-6] or [res["nom_est"]]
+            cache: Dict[Tuple[float, str, int], float] = {}
+
+            def s_torsion(x: float, nom: str, nr: int) -> float:
+                if (x, nom, nr) not in cache:
+                    q = self._torsion_cartela(dt, res, x, nom, nr)
+                    cache[(x, nom, nr)] = q["Snc_t"] if q["requiere_diseno"] else math.inf
+                return cache[(x, nom, nr)]
+            pos = self._estribos_cartela(dt, res, res_v, db_long_min, orden, res["n_ramas"], s_torsion)
+            # Al de la sección que más pide (E.060 11.6.3.7), sin descontar el excedente de flexión de otras secciones
+            peores = [self._torsion_cartela(dt, res, float(x), res["nom_est"], res["n_ramas"]) for x in np.linspace(0.0, t.L_n, 13)]
+            q = max(peores, key=lambda r: (r["requiere_diseno"], r["Al_neto"]))
+            res["torsion"] = {k: q[k] for k in ("requiere_diseno", "Tu_confinada", "Tu_no_conf", "phi_Tn_umbral", "phi_Tcr", "dc_strut",
+                                                "Al_dis", "Al_neto", "excedentes_flexion", "As_piel_cara_req", "Tu_dis_confinada",
+                                                "Tu_dis_no_conf", "modo_torsion")}
+            biela = max(peores, key=lambda r: r["dc_strut"])
+            res["torsion"].update(dc_strut=biela["dc_strut"], h_biela=round(biela["Acp"] / t.b, 1))
+            res["refuerzo_piel"] = self._refuerzo_piel(dt, q, res["nom_est"], 100.0 * max(res["So"], res["Snc"]),
+                                                       max(TABLA_ACEROS[b.diametro]["diam"] for b in self.barras))
         res["x_estribos_local"] = pos
         res["x_estribos_global"] = [round(t.x_inicio_global + x, 4) for x in pos]
         res["n_estribos"] = len(pos)
         return res
+
+    # Cartelas: cortante y estribos con la sección de cada punto
+    def _phiVn_seccion(self, t: TramoContinuo, xl: float, Av: float, s_cm: float) -> Tuple[float, float, float]:
+        """(ϕVn, Vc, d) en una abscisa local con la sección de ese punto (tonf, tonf, cm)."""
+        sec = t.seccion_en(xl)
+        d = min(sec.d_sup, sec.d_inf)
+        raiz = math.sqrt(t.materiales.fc)
+        Vc = 0.53 * raiz * sec.b * d / 1000.0
+        Vs = min(2.1 * raiz * sec.b * d / 1000.0, Av * t.materiales.fy * d / s_cm / 1000.0) if s_cm > 0.0 else 0.0
+        return PHI_CORTE * (Vc + Vs), Vc, d
+
+    def _estribos_cartela(self, dt: DatosTramo, res: Dict[str, Any], res_v: Dict[str, Any], db_long: float, orden: List[str],
+                          n_ramas: int, torsion: Callable[[float, str, int], float]) -> List[float]:
+        """
+        Estribos de un tramo de peralte variable: en cada punto, la separación que piden su cortante (con la componente
+        inclinada si perjudica, 11.1.1.2) y su d (11.5), y la torsión en su sección. Se arma con la notación de siempre, un
+        grupo desde cada cara y el resto: el grupo cubre los puntos que piden menos, normalmente la punta, donde d es menor.
+        Nunca queda más abierto que lo que ya fijó el diseño de las caras. Actualiza ``res`` y devuelve las abscisas.
+        """
+        t = dt.tramo
+        xs = [float(x) for x in np.linspace(0.0, t.L_n, 61)]
+        est = {"V1_cap": res["V1_cap"], "V2_cap": res["V2_cap"]}
+        vu, vs_falta = [], []
+        for x in xs:
+            _, Vc, d = self._phiVn_seccion(t, x, 0.0, 0.0)
+            v = self._vu_en_local(t, est, x) + t.cortante_pendiente(x, d)
+            vu.append(v)
+            # Vs requerido frente a su máximo, 2.1√f'c·b·d (11.5.7.9)
+            vs_falta.append((max(0.0, v / PHI_CORTE - Vc), 2.1 * math.sqrt(t.materiales.fc) * t.seccion_en(x).b * d / 1000.0))
+
+        def admisible(nom: str, nr: int) -> List[float]:
+            """Separación máxima (cm) en cada punto."""
+            salida = []
+            for x, v in zip(xs, vu):
+                _, Vc, d = self._phiVn_seccion(t, x, 0.0, 0.0)
+                cortante = DisenoCortante(t.materiales, t.seccion_en(x), t.L_n)
+                # h ≤ 25 cm con Vu ≤ ϕVc no lleva estribos por cálculo (11.5.6.1 c): los de montaje
+                s = 100.0 * self.cfg.s_estribo_montaje if t.h_en(x) <= 25.0 and v <= PHI_CORTE * Vc \
+                    else cortante.separacion_por_corte(v, Vc, nom, nr, db_long, d)
+                salida.append(min(s, torsion(x, nom, nr)))
+            return salida
+
+        baja = lambda s: max(5.0, math.floor(s / 2.5 + 1.0e-6) * 2.5)  # noqa: E731
+        # El menor estribo (y las menos ramas) que llega a 7.5 cm o, si ninguno, a la mayor separación posible: en la punta
+        # suele mandar d/2, que no mejora con más acero
+        opciones = [(nom, nr, admisible(nom, nr)) for nr in [n_ramas] + [k for k in (3, 4) if k > n_ramas] for nom in orden]
+        meta = min(7.5, max(baja(min(s)) for _, _, s in opciones))
+        nom_est, n_ramas, s_adm = next(q for q in opciones if baja(min(q[2])) >= meta - 1.0e-9)
+        So = baja(min(s_adm))
+        if res["n_conf"] > 0:
+            So = min(So, res["So"] * 100.0)
+        mejor: Optional[Tuple[int, float, int, List[float]]] = None
+        s_resto = baja(min(max(s_adm), res["Snc"] * 100.0))
+        while s_resto >= So - 1.0e-9:
+            # Alcance del grupo desde cada cara para cubrir todo punto que pide menos que el resto
+            cubre = [min(x, t.L_n - x) for x, s in zip(xs, s_adm) if s < s_resto - 1.0e-6]
+            alcance = max(cubre, default=0.0)
+            if res["n_conf"] > 0:
+                alcance = max(alcance, res["Lo"])
+            n = int(math.ceil((alcance - 0.05) / (So / 100.0) - 1.0e-9)) if alcance > 0.0 else 0
+            pos = DisenoCortante.posiciones_estribos(t.L_n, 0.05, So / 100.0, max(0, n), s_resto / 100.0)
+            if mejor is None or len(pos) < len(mejor[3]):
+                mejor = (max(0, n), s_resto, len(pos), pos)
+            s_resto -= 2.5
+        assert mejor is not None
+        n, Snc, _, pos = mejor
+        # El grupo de las dos caras se encuentra al centro (o el resto queda igual): una sola separación
+        if n > 0 and (0.05 + n * So / 100.0 >= 0.5 * t.L_n - 1.0e-6 or Snc <= So + 1.0e-9):
+            n, Snc = 0, So
+            pos = DisenoCortante.posiciones_estribos(t.L_n, 0.05, 0.0, 0, Snc / 100.0)
+        rto = f"{Snc / 100:.3f}".rstrip("0")
+        Av = n_ramas * TABLA_ACEROS[nom_est]["area"]
+        # Punto más exigido de todo el tramo, con la separación de su zona
+        x_grupo = 0.05 + n * So / 100.0 if n else 0.0
+        peor = max(zip(xs, vu), key=lambda q: q[1] / self._phiVn_seccion(t, q[0], Av, So if n and min(q[0], t.L_n - q[0]) <= x_grupo + 1.0e-6 else Snc)[0])
+        s_peor = So if n and min(peor[0], t.L_n - peor[0]) <= x_grupo + 1.0e-6 else Snc
+        falta = max(vs_falta, key=lambda q: q[0] - q[1])
+        res.update({
+            "nom_est": nom_est, "n_ramas": n_ramas, "n_conf": n, "So": So / 100.0 if n else 0.0, "Snc": Snc / 100.0,
+            "n_trans": 0, "S_trans": 0.0, "So_calc": min(s_adm) / 100.0,
+            "texto": f"□ Ø{nom_est}: 1@0.05, {n}@{So / 100:.3f}, Rto@{rto} c/ext" if n else f"□ Ø{nom_est}: 1@0.05, Rto@{rto} c/ext",
+            "Vs_req": falta[0], "Vs_max": falta[1], "cumple_cortante": falta[0] <= falta[1] + 1.0e-9,
+            "Vu_resto": peor[1], "phiVn_resto": self._phiVn_seccion(t, peor[0], Av, s_peor)[0], "x_critico": peor[0],
+            "h_critico": t.h_en(peor[0]),
+        })
+        return pos
+
+    def _verificar_cartela(self, dt: DatosTramo) -> None:
+        """Flexión punto a punto de un tramo acartelado, con su sección y las barras que lo cruzan: se informa el más exigido."""
+        t, c = dt.tramo, dt.curvas
+        for cara, clave, signo in (("sup", "Mneg_dis", "-"), ("inf", "Mpos_dis", "+")):
+            peor: Tuple[float, float, float] = (0.0, 0.0, 1.0)
+            for x in np.linspace(0.0, t.L_n, 41)[1:-1]:
+                Mu = float(np.interp(x, c["x"], c[clave]))
+                cap = self._phiMn_en(dt, t.x_inicio_global + float(x), cara)
+                if Mu / max(cap, 1.0e-6) > peor[0]:
+                    peor = (Mu / max(cap, 1.0e-6), Mu, cap)
+            self._verif(t.nombre, f"ϕMn{signo} ≥ Mu{signo} a lo largo de la cartela", peor[2], peor[1], peor[2] >= peor[1] - TOL_M, "E.060 9.3")
+
+    def _excedente_en(self, dt: DatosTramo, x: float) -> List[Tuple[float, float]]:
+        """[(As colocado, As requerido por flexión)] arriba y abajo en una abscisa local, con la sección de ese punto."""
+        dx, c, salida = self._dt_en(dt, x), dt.curvas, []
+        for cara, clave in (("sup", "Mneg_dis"), ("inf", "Mpos_dis")):
+            bs = [b for b in self.barras if b.cara == cara and b.x_inicio <= dt.tramo.x_inicio_global + x <= b.x_fin]
+            d = self._peralte(dx, max([1] + [b.capa for b in bs]), max([self.corridas[cara]["db"]] + [TABLA_ACEROS[b.diametro]["diam"] for b in bs]))
+            As = dx.flex.disenar_seccion(float(np.interp(x, c["x"], c[clave])), d)["As_req"]
+            salida.append((sum(b.area for b in bs), max(0.0, As)))
+        return salida
+
+    def _torsion_cartela(self, dt: DatosTramo, res_v: Dict[str, Any], x: float, nom: str, n_ramas: int) -> Dict[str, Any]:
+        """Torsión de un punto de la cartela con su sección, su Tu y su Vu."""
+        t = dt.tramo
+        _, Vc, d = self._phiVn_seccion(t, x, 0.0, 0.0)
+        Tu = max(abs(float(np.interp(x, t.x_local, t.Tmax))), abs(float(np.interp(x, t.x_local, t.Tmin))))
+        Vu = self._vu_en_local(t, res_v, x) + t.cortante_pendiente(x, d)
+        return DisenoTorsion(t.materiales, t.seccion_en(x), reducir_compatibilidad=self._torsion_compatibilidad(t)).evaluar_torsion(
+            Tu, Tu, None, None, None, t.L_n, Vu, max(0.0, Vu / PHI_CORTE - Vc), Vc, d, nom, n_ramas, 0.0, 30.0, 60.0, 0,
+            [self._excedente_en(dt, x)], None, Vu)
 
     def _luz_capacidad(self, t: TramoContinuo) -> float:
         """Luz de (Mn,i + Mn,d)/L: la del elemento en el modelo (criterio de Luis) o la libre ln (E.060 21.5.4.1)."""
@@ -1768,7 +2092,8 @@ class DetalladorContinuo:
         Vc, n_ramas = res_v["Vc"], n_ramas or self.cfg.n_ramas_estribo
         Av = n_ramas * TABLA_ACEROS[nom_est]["area"]
         phi_vn = lambda s: PHI_CORTE * (Vc + min(res_v["Vs_max"], Av * t.materiales.fy * d / s / 1000.0))  # noqa: E731
-        s_pide = lambda x: cortante.separacion_por_corte(self._vu_diseno_en(t, res_v, x), Vc, nom_est, n_ramas, db_long, d)  # noqa: E731
+        vu_en = lru_cache(maxsize=None)(lambda x: self._vu_diseno_en(t, res_v, x))      # cada punto se consulta dos veces
+        s_pide = lambda x: cortante.separacion_por_corte(vu_en(x), Vc, nom_est, n_ramas, db_long, d)  # noqa: E731
 
         x0 = 0.05 + n_conf * So / 100.0
         puntos = [float(x) for x in np.arange(x0, 0.5 * t.L_n + 1.0e-9, 0.05)]
@@ -1787,7 +2112,7 @@ class DetalladorContinuo:
             if x < x_conf - 1.0e-9:
                 continue
             phi = phi_vn(S_trans if x <= x_trans + 1.0e-9 and n_trans else Snc)
-            vu = self._vu_diseno_en(t, res_v, x)
+            vu = vu_en(x)
             if vu - phi > peor_vu - peor_phi:
                 peor_vu, peor_phi = vu, phi
         return n_conf, S_trans, n_trans, peor_vu, (peor_phi if math.isfinite(peor_phi) else phi_vn(Snc))
@@ -1904,11 +2229,12 @@ class DetalladorContinuo:
                     self._verif(amb, f"ϕMn+ ≥ {k1:.2f}·Mu- cara {lado}", f["phiMn_inf"], k1 * f["Mu_neg"],
                                 f["phiMn_inf"] >= k1 * f["Mu_neg"] - TOL_M, art_k)
                 for c_t, c_c in (("sup", "inf"), ("inf", "sup")):
-                    As_max = self._As_max(dt, f[f"d_{c_t}"], f[f"As_{c_c}"], t.h - f[f"d_{c_c}"])
+                    As_max = self._As_max(dt, f[f"d_{c_t}"], f[f"As_{c_c}"], f["h"] - f[f"d_{c_c}"])
                     self._verif(amb, f"ρ ≤ ρmax (As {c_t}) cara {lado}", f[f"As_{c_t}"], As_max,
                                 f[f"As_{c_t}"] <= As_max + TOL_AS, "E.060 10.3.4 / 21.5.2.1")
             cen = caras["centro"]
-            As_max = self._As_max(dt, cen["d_inf"], self.corridas["sup"]["area"], t.h - self._d_corrida(dt, "sup"))
+            As_max = self._As_max(dt, cen["d_inf"], self.corridas["sup"]["area"], self.cfg.d_practico_1capa if t.variable
+                                  else t.h - self._d_corrida(dt, "sup"))
             self._verif(amb, "ρ ≤ ρmax (As inf) centro de vano", cen["As_inf"], As_max, cen["As_inf"] <= As_max + TOL_AS,
                         "E.060 10.3.4 / 21.5.2.1")
             self._verif(amb, "ϕMn+ ≥ Mu+ centro de vano", cen["phiMn_inf"], cen["Mu_pos"],
@@ -1927,6 +2253,8 @@ class DetalladorContinuo:
                     As_min = dt.flex.As_min(self._d_corrida(dt, cara))
                     self._verif(amb, f"As corrida {cara} ≥ As mín", self.corridas[cara]["area"], As_min,
                                 self.corridas[cara]["area"] >= As_min - TOL_AS, "E.060 10.5")
+            if t.variable:
+                self._verificar_cartela(dt)
             est = self.estribos[t.indice]
             # Viga chata: sin estribos de diseño si basta el concreto, la excepción de 11.5.6.1 c (h ≤ 250 mm); los mismos
             # nombres y numerales que la app (engine/bloquesTramo.tsx)
@@ -1946,7 +2274,8 @@ class DetalladorContinuo:
                             est["phiVn_resto"] >= est["Vu_resto"] - 1.0e-3, "E.060 11.5")
             tor = est.get("torsion")
             if tor and tor["requiere_diseno"]:
-                self._verif(amb, "Torsión: resistencia máxima de la sección (D/C ≤ 1)", tor["dc_strut"], 1.0,
+                donde = f" · h = {tor['h_biela']:g} cm" if "h_biela" in tor else ""     # cartela: la sección que manda
+                self._verif(amb, f"Torsión: resistencia máxima de la sección (D/C ≤ 1){donde}", tor["dc_strut"], 1.0,
                             tor["dc_strut"] <= 1.0, "E.060 11.6.3.1")
             if "pandeo_16db" in est:
                 p = est["pandeo_16db"]
@@ -1987,7 +2316,7 @@ class DetalladorContinuo:
                 continue   # punta de un voladizo: momento nulo, el gancho es constructivo (no ancla nada)
             # Ganchos concéntricos: cada barra hacia el interior dispone de dx_gancho menos que la exterior
             ldh, disponible = 0.0, apoyo.longitud_anclaje_disponible
-            dt = self.datos[0 if clave == "gancho_inicio" else -1]
+            dt = self._dt_cara(self.datos[0 if clave == "gancho_inicio" else -1], "izq" if clave == "gancho_inicio" else "der")
             # 12.5.3(a): recubrimiento lateral de la barra de esquina = (ancho de columna − bw)/2 + rec + estribo
             rec_lat = (apoyo.ancho_b - dt.tramo.b) / 2.0 + dt.tramo.seccion.rec_libre + dt.db_estribo
             f07 = 0.7 if self.cfg.factor_07_gancho and rec_lat >= 6.5 - 1e-9 else 1.0
@@ -2098,6 +2427,8 @@ class DetalladorContinuo:
         k = max(1, min(len(xs) - 1, int(np.searchsorted(xs, xl))))
         s_cm = max(1.0, (xs[k] - xs[k - 1]) * 100.0)
         Av = int(est.get("n_ramas", self.cfg.n_ramas_estribo)) * TABLA_ACEROS[est["nom_est"]]["area"]
+        if t.variable:
+            return self._phiVn_seccion(t, xl, Av, s_cm)[0]
         Vs = min(est.get("Vs_max", math.inf), Av * t.materiales.fy * est.get("d_corte", t.seccion.d_sup) / s_cm / 1000.0)
         return PHI_CORTE * (est["Vc"] + Vs)
 
@@ -2117,6 +2448,7 @@ class DetalladorContinuo:
             return True
         sigue = [q for q in self.barras if q is not b and q.cara == b.cara and q.x_inicio < x - 1.0e-6 < x + 1.0e-6 < q.x_fin]
         As_sigue = sum(q.area for q in sigue)
+        dt = self._dt_en(dt, xl)
         d = self._peralte(dt, max([1] + [q.capa for q in sigue]),
                           max([TABLA_ACEROS[b.diametro]["diam"]] + [TABLA_ACEROS[q.diametro]["diam"] for q in sigue]))
         Mu = float(np.interp(xl, dt.curvas["x"], dt.curvas["Mneg_dis" if b.cara == "sup" else "Mpos_dis"]))
@@ -2165,6 +2497,15 @@ class DetalladorContinuo:
         dt = self.datos[t.indice]
         return max(0.0, dt.flex.disenar_seccion(dt.curvas[clave], d)["As_req"])
 
+    def _largos_inclinados(self) -> None:
+        """Las barras inferiores de una cartela siguen su fondo: su largo de corte es el inclinado."""
+        for b in self.barras:
+            extra = self.viga.largo_inclinado(b.x_inicio, b.x_fin) if b.cara == "inf" else 0.0
+            if extra > 1.0e-4:
+                b.longitud_total = redondear_arriba(b.x_fin - b.x_inicio + b.gancho_inicio + b.gancho_fin + extra)
+        for r in self.corridas["inf"]["barras_fisicas"]:
+            r["longitud_total"] = next(b.longitud_total for b in self.barras if b.id_barra == r["id_barra"])
+
     # Orquestación
     def ejecutar(self) -> Dict[str, Any]:
         """Ejecuta el detallado continuo completo y retorna el resultado serializable a JSON."""
@@ -2189,6 +2530,9 @@ class DetalladorContinuo:
             self._reacomodar_capas()
         if self._unir_barras_cercanas():    # dos barras iguales que casi se tocan van de corrido
             self._reacomodar_capas()
+        if self._asegurar_ld_en_caras():    # una barra alargada puede cruzarse o llenar la capa de otras
+            self._unir_barras_cercanas()
+            self._reacomodar_capas()
         self._minimos_ganchos()
         self._capacidades_caras()
         self.estribos = [self._disenar_estribos(dt) for dt in self.datos]
@@ -2199,6 +2543,7 @@ class DetalladorContinuo:
             self._reacomodar_capas()
             self._capacidades_caras()
         self._verificar()
+        self._largos_inclinados()
 
         tramos_res: List[Dict[str, Any]] = []
         for dt in self.datos:

@@ -16,6 +16,7 @@ estilo es idéntico al plano de vigas.
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -166,6 +167,8 @@ class GeneradorPlanoColumnasAutoCAD(GeneradorPlanoAutoCAD):
         ancho_txt = max(ancho_rotulo_acero(s["texto_acero"], h, f), ancho_rotulo_estribos(n_est, n_grap, conf["texto"], h, f))
         alto = alto_sec + self._COTA_ABAJO_CELDA + 0.10 + self._INTERLINEA + H_TXT_ACERO
         firma = (s["designacion"], s["texto_acero"], conf["texto"], tuple(round(float(v), 1) for v in s["caja"]))
+        if s.get("tipo") == "P":     # sección no típica: igual caja y cantidad de barras no es la misma sección
+            firma += (json.dumps([s["contorno"], [[b["x"], b["y"], b["d"]] for b in s["barras"]], [p["puntos"] for p in s["piezas"]]]),)
 
         def dibujar(xc: float, yc: float) -> None:
             y_top = yc + alto / 2

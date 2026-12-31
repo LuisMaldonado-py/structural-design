@@ -10,7 +10,7 @@ import math
 from dataclasses import dataclass, field
 
 from .config import OpcionesDiseno, TipoElemento, Transversal, acero
-from .estribos import ElementoTransversal, ash_total
+from .estribos import ElementoTransversal, area_en_corte, ash_total, ramas_con_tramo
 from .geometria import Rect
 from .materiales import Materiales
 from .secciones import Seccion
@@ -217,6 +217,9 @@ def _extension_nucleo(sec: Seccion, pieza: Rect, eje: int) -> float:
     Recorta el polígono del núcleo con el rectángulo (Sutherland-Hodgman): en una T o L la cara de la pieza que da a
     la otra no lleva recubrimiento, porque el núcleo sigue hacia el otro brazo.
     """
+    propia = getattr(pieza, "extension_nucleo", None)     # panel de lados inclinados de una sección dibujada
+    if propia is not None:
+        return propia(sec.nucleo, eje)
     poli = [(float(x), float(y)) for x, y in sec.nucleo]
     for k, lim, dentro_si_mayor in ((0, pieza.x0, True), (0, pieza.x1, False), (1, pieza.y0, True), (1, pieza.y1, False)):
         def dentro(p: tuple[float, float]) -> bool:
@@ -236,41 +239,6 @@ def _extension_nucleo(sec: Seccion, pieza: Rect, eje: int) -> float:
     return max(vals) - min(vals)
 
 
-def _ramas_con_tramo(sec: Seccion, elementos: list[ElementoTransversal], direccion: str
-                     ) -> list[tuple[float, float, float, float]]:
-    """Ramas paralelas a `direccion` como (posición transversal, desde, hasta, área); desde/hasta a lo largo de ella."""
-    k = 0 if direccion == "X" else 1     # coordenada a lo largo de la rama
-    out = []
-    for e in elementos:
-        if e.tipo == TipoElemento.ZUNCHO:
-            continue
-        v = e.vertices(sec)
-        lados = [(v[0], v[1])] if e.tipo == TipoElemento.GRAPA else [(v[n], v[(n + 1) % 4]) for n in range(4)]
-        for p, q in lados:
-            L = float(math.hypot(q[0] - p[0], q[1] - p[1]))
-            proy = abs(q[k] - p[k])
-            if L < 1e-9 or proy < 1e-9:
-                continue
-            if e.tipo == TipoElemento.GRAPA and proy < abs(q[1 - k] - p[1 - k]):
-                continue                          # grapa en la otra dirección
-            out.append(((p[1 - k] + q[1 - k]) / 2, min(p[k], q[k]), max(p[k], q[k]), e.ab * proy / L))
-    return out
-
-
-def _ash_en_rectangulo(ramas: list[tuple[float, float, float, float]], corte_lo: float, corte_hi: float,
-                       pos_lo: float, pos_hi: float) -> float:
-    """Ash que cruza el corte más desfavorable del brazo: ramas cuya posición cae en [pos_lo, pos_hi] y cuyo tramo
-    contiene el corte; los cortes se prueban entre las barras extremas del brazo [corte_lo, corte_hi]."""
-    propias = [r for r in ramas if pos_lo - 0.5 <= r[0] <= pos_hi + 0.5 and r[2] > corte_lo and r[1] < corte_hi]
-    if not propias:
-        return 0.0
-    a, b = corte_lo, corte_hi
-    bordes = sorted({a, b, *(x for r in propias for x in r[1:3] if a < x < b)})
-    # Tramos de menos de 1 cm son diferencias de redondeo entre el centro de una barra y el extremo de la rama
-    cortes = [(x + y) / 2 for x, y in zip(bordes, bordes[1:]) if y - x >= 1.0] or [(a + b) / 2]
-    return min(sum(r[3] for r in propias if r[1] - 1.0 <= c <= r[2] + 1.0) for c in cortes)
-
-
 def ash_minimo(sec: Seccion, mat: Materiales, s: float, ash: tuple[float, float],
                op: OpcionesDiseno, elementos: list[ElementoTransversal] | None = None,
                nucleo_resiste: bool = False) -> list[VerificacionAsh]:
@@ -279,8 +247,8 @@ def ash_minimo(sec: Seccion, mat: Materiales, s: float, ash: tuple[float, float]
     ``nucleo_resiste``: la resistencia de diseño del núcleo cumple todas las combinaciones con sismo (21.6.4.1 d), y
     entonces basta la ecuación (21-4).
 
-    Sección rectangular (o con ``ash_bc_norma=False``): bc del núcleo completo y el Ash de todas las
-    ramas. T y L con ``elementos``: cada brazo completo (los brazos se traslapan en el encuentro) se verifica con su
+    Sección rectangular (o con ``ash_bc_norma=False``): bc del núcleo completo y el Ash ``ash`` (estribos.ash_total:
+    en la rectangular, las ramas que cruzan toda la sección). T y L con ``elementos``: cada brazo completo (los brazos se traslapan en el encuentro) se verifica con su
     propio bc y las ramas que cruzan su corte más desfavorable (ACI 318 R18.7.5.4); se informa el de menor
     Ash / Ash requerido. Con la caja envolvente, la dirección corta de cada brazo exigía el bc de toda la sección.
     Ag/Ach es el de toda la sección.
@@ -295,7 +263,7 @@ def ash_minimo(sec: Seccion, mat: Materiales, s: float, ash: tuple[float, float]
         brazos = sec.brazos() if op.ash_bc_norma and elementos is not None else []
         if len(brazos) > 1:
             eje = 1 if d == "X" else 0     # ramas en X: bc en Y; ramas en Y: bc en X
-            ramas = _ramas_con_tramo(sec, elementos, d)
+            ramas = ramas_con_tramo(sec, elementos, d, grapa_entera=False)
             peor: VerificacionAsh | None = None
             for n, p in enumerate(brazos, start=1):
                 bc = _extension_nucleo(sec, p, eje)
@@ -306,8 +274,8 @@ def ash_minimo(sec: Seccion, mat: Materiales, s: float, ash: tuple[float, float]
                 en = [(b.x, b.y)[kk] for b in sec.barras if p.contiene(b.x, b.y)]
                 if not en:
                     continue
-                a = _ash_en_rectangulo(ramas, min(en), max(en),
-                                       *((p.y0, p.y1) if d == "X" else (p.x0, p.x1)))
+                lo, hi = (p.y0, p.y1) if d == "X" else (p.x0, p.x1)
+                a = area_en_corte([r for r in ramas if lo - 0.5 <= r[0] <= hi + 0.5], min(en), max(en))
                 v = VerificacionAsh(d, s, bc, 0.3 * s * bc * mat.fc / mat.fyh * k, 0.09 * s * bc * mat.fc / mat.fyh,
                                     a, exigido, f"Brazo {n} ({p.ancho:g}x{p.alto:g})", nucleo_resiste)
                 if peor is None or v.Ash / v.requerido < peor.Ash / peor.requerido:

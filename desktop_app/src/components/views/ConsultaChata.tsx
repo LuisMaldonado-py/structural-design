@@ -28,7 +28,7 @@ function comoFranja(id: string, dz: DisenoChata): ResultadoFranja {
     apoyos: dz.apoyos.map((q, i) => ({ ...q, tipo: "viga" as const, id: `${i}`, h: 0 })),
     tramos: [{
       k: 0, tipo: dz.apoyos.length === 1 ? (dz.apoyos[0].s1 <= a + 1e-6 ? "volado_der" : "volado_izq") : "interior", a, b, ln: b - a, izq: null, der: null, seccion: "", h: dz.h, d: dz.d,
-      s: dz.s, Mu: dz.Mu, Vu: dz.Vu, Mcm: [], Mcv: [], flexion: dz.flexion, corte: dz.corte,
+      s: dz.s, Mu: dz.Mu, Vu: dz.Vu, env: dz.env, Mcm: [], Mcv: [], flexion: dz.flexion, corte: dz.corte,
       capacidad: dz.capacidad, capacidad_corte: dz.capacidad_corte, costuras: 0,
     }],
     barras: dz.barras ?? [], superior: [],

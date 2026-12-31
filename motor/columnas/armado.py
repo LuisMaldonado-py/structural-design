@@ -129,14 +129,15 @@ def _elegir(candidatos: list[tuple]) -> tuple:
 TOLERANCIA_AREA = 0.10      # se acepta hasta 10 % más de área para usar menos barras
 
 
-def sugerir_armado(sec: Seccion, rho_min: float = 0.01, diametros=DIAMETROS, s_libre_max: float = 15.0,
-                   tma: float = 2.54, extra: int = 4) -> Propuesta:
-    """Propuesta de armado para la geometría de `sec` (su armado actual se ignora).
+_DISTRIBUCIONES: dict[tuple, list[tuple]] = {}      # por geometría: la búsqueda del armado prueba muchas cuantías
 
-    extra: barras adicionales por cara que se exploran por encima del mínimo de separación.
-    """
-    if isinstance(sec, SeccionCircular):
-        return _sugerir_circular(sec, rho_min, diametros, s_libre_max, tma)
+
+def _distribuciones(sec: Seccion, diametros, s_libre_max: float, tma: float, extra: int) -> list[tuple]:
+    """Distribuciones posibles de la geometría hasta ρ = 6 %, cada una con su cuantía delante: no dependen de ρ mínimo."""
+    dims = tuple(getattr(sec, k, None) for k in ("b", "h", "bf", "tf", "bw", "bx", "by", "tx", "ty"))
+    clave = (type(sec).__name__, dims, sec.contorno.tobytes(), sec.rc, sec.estribo, sec.giro, tuple(diametros), s_libre_max, tma, extra)
+    if clave in _DISTRIBUCIONES:
+        return _DISTRIBUCIONES[clave]
     Ag = sec.ag
     candidatos = []
     for dc, dl in itertools.product(diametros, diametros):
@@ -154,15 +155,31 @@ def sugerir_armado(sec: Seccion, rho_min: float = 0.01, diametros=DIAMETROS, s_l
                 n_lat = sum(n * c.veces for n, c in zip(ns, caras))
                 As = n_fijas * acero(dc).area + n_lat * acero(dl).area
                 rho = As / Ag
-                if rho < rho_min - 1e-12 or rho > 0.06:
+                if rho > 0.06:
                     continue
                 libres = [c.longitud / (n + 1) - max(acero(dc).db, acero(dl).db) for n, c in zip(ns, caras)]
                 conteo = {g: n for c, n in zip(caras, ns) for g in c.grupo}
-                candidatos.append((As, n_fijas + n_lat, 1 + (dc != dl) if n_lat else 1,
+                candidatos.append((rho, As, n_fijas + n_lat, 1 + (dc != dl) if n_lat else 1,
                                    max(libres) - min(libres), dc, dl, conteo))
+    if len(_DISTRIBUCIONES) >= 64:
+        _DISTRIBUCIONES.clear()
+    _DISTRIBUCIONES[clave] = candidatos
+    return candidatos
+
+
+def sugerir_armado(sec: Seccion, rho_min: float = 0.01, diametros=DIAMETROS, s_libre_max: float = 15.0,
+                   tma: float = 2.54, extra: int = 4) -> Propuesta:
+    """Propuesta de armado para la geometría de `sec` (su armado actual se ignora).
+
+    extra: barras adicionales por cara que se exploran por encima del mínimo de separación.
+    """
+    if isinstance(sec, SeccionCircular):
+        return _sugerir_circular(sec, rho_min, diametros, s_libre_max, tma)
+    candidatos = [q[1:] for q in _distribuciones(sec, diametros, s_libre_max, tma, extra) if not q[0] < rho_min - 1e-12]
     if not candidatos:
         raise ValueError("No hay distribución que cumpla ρ mínimo y separaciones con los diámetros dados")
     *_, dc, dl, n = _elegir(candidatos)
+    n = dict(n)
     if not any(n.values()):
         dl = dc
     return _propuesta(_construir(sec, dc, dl, n), dc, dl, n, tma)

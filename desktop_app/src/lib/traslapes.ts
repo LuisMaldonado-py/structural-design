@@ -182,6 +182,14 @@ export function piezasConTraslapes(geo: number[][], traslapes: Traslape[], cara:
     .concat([recortar(traslapes[traslapes.length - 1].x0, x1, traslapes.length % 2 ? dy : 0)]);
 }
 
+/** Lo que una barra mide de más (m) entre dos abscisas por sus partes inclinadas (los ganchos, verticales, no cuentan). */
+export function largoDeMas(geo: number[][], x0: number, x1: number): number {
+  return geo.slice(1).reduce((s, b, i) => {
+    const a = geo[i], dx = b[0] - a[0], dentro = Math.min(b[0], x1) - Math.max(a[0], x0);
+    return dx > 1e-6 && dentro > 0 ? s + dentro * (Math.hypot(dx, b[1] - a[1]) / dx - 1) : s;
+  }, 0);
+}
+
 /** Despiece con sus traslapes: cada barra lleva sus grupos (escalonado), todos sus empalmes y sus piezas a dibujar. */
 export function aplicarTraslapes(barras: BarraDespiece[], apoyos: Apoyo[], H: number, fc: number, tipo: TipoViga,
                                  relacion?: (cara: "sup" | "inf", x0: number, x1: number) => number): BarraDespiece[] {
@@ -190,6 +198,11 @@ export function aplicarTraslapes(barras: BarraDespiece[], apoyos: Apoyo[], H: nu
     const cara = b.cara === "sup" ? "sup" : "inf";
     const r = gruposTraslape(b, zonas[cara], fc, relacion && ((x0, x1) => relacion(cara, x0, x1)), cara === "sup");
     if (!r.grupos.length && !r.aviso) return b;
+    // La inferior de una cartela mide por su pendiente
+    r.grupos.forEach((g) => g.piezas.forEach((q, k) => {
+      const extra = largoDeMas(b.geometria_svg, q.x0, q.x1);
+      if (extra > 1e-4) q.L = Math.ceil((q.x1 - q.x0 + extra + (k === 0 ? b.gancho_inicio : 0) + (k === g.piezas.length - 1 ? b.gancho_fin : 0)) / 0.05 - 1e-6) * 0.05;
+    }));
     return { ...b, grupos_traslape: r.grupos, traslapes: r.grupos.flatMap((g) => g.traslapes),
       piezas_svg: r.grupos.flatMap((g) => piezasConTraslapes(b.geometria_svg, g.traslapes, cara)), aviso_traslape: r.aviso };
   });

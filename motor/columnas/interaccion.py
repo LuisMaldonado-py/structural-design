@@ -27,8 +27,8 @@ from .secciones import Seccion
 
 KG_T = 1e-3        # kgf -> tonf
 KGCM_TM = 1e-5     # kgf·cm -> tonf·m
-# Búsquedas de raíz en lote: cada ronda divide el intervalo en 64 (6 bisecciones por llamada)
-_N_REFINO = 64
+# Búsquedas de raíz en lote: cada ronda divide el intervalo en 8 (3 bisecciones por llamada, con solo 7 puntos)
+_N_REFINO = 8
 
 
 def _raiz_acotada(f, a: float, b: float, fa: float, fb: float, tol: float, max_iter: int = 200) -> tuple[float, float]:
@@ -444,7 +444,7 @@ class MotorInteraccion:
         }
 
     # -------------------------------------------------- diagramas por eje (2D)
-    def _memo(self, clave: tuple, calcular) -> tuple[np.ndarray, np.ndarray]:
+    def _memo(self, clave: tuple, calcular) -> tuple:
         """Los diagramas solo dependen de la sección y los materiales: se calculan una vez por motor."""
         cache = self.__dict__.setdefault("_cache_dg", {})
         if clave not in cache:
@@ -458,13 +458,18 @@ class MotorInteraccion:
         """
         return self._memo(("eje", eje, tipo), lambda: self._diagrama_eje(eje, tipo))
 
+    def _curvas_eje(self, eje: str) -> tuple[Curva, Curva]:
+        """Curvas con el eje neutro paralelo a ``eje``, del lado positivo y del negativo: las mismas para el diagrama nominal,
+        el reducido, el probable y la tabla."""
+        def curvas() -> tuple[Curva, Curva]:
+            pos, neg = (math.pi / 2, -math.pi / 2) if eje == "x" else (0.0, math.pi)
+            esq = self._esquinas_tope(np.array([pos, neg]))
+            return self.curva(pos, esq[0]), self.curva(neg, esq[1])
+        return self._memo(("curvas", eje), curvas)
+
     def _diagrama_eje(self, eje: str, tipo: str) -> tuple[np.ndarray, np.ndarray]:
-        if eje == "x":
-            pos, neg, k = math.pi / 2, -math.pi / 2, 1
-        else:
-            pos, neg, k = 0.0, math.pi, 2
-        esq = self._esquinas_tope(np.array([pos, neg]))
-        cp, cn = self.curva(pos, esq[0]), self.curva(neg, esq[1])
+        k = 1 if eje == "x" else 2
+        cp, cn = self._curvas_eje(eje)
         sp, sn = cp.serie(tipo), cn.serie(tipo)
         M = np.concatenate([sp[k], sn[k][::-1]])
         P = np.concatenate([sp[0], sn[0][::-1]])
@@ -497,9 +502,9 @@ class MotorInteraccion:
         if i == len(Ps) - 1:
             return Ps, m
         a, b = float(Ps[i]), float(Ps[i + 1])       # a con capacidad, b sin ella
-        # 5 rondas de 64 tramos = 2^30 (lo mismo que 30 bisecciones), en 5 llamadas en lote en vez de 30
+        # 10 rondas de 8 tramos = 2^30 (lo mismo que 30 bisecciones), en 10 llamadas en lote en vez de 30
         k = np.arange(1, _N_REFINO)
-        for _ in range(5):
+        for _ in range(10):
             xs = a + (b - a) * k / _N_REFINO
             sin = np.abs(self.momentos_capacidad(xs, beta, tipo)) <= 1e-9
             j = int(np.argmax(sin)) if sin.any() else len(xs)    # primer punto sin capacidad
@@ -824,6 +829,8 @@ class MotorInteraccion:
 
     def dc_eje(self, P: float, M: float, poligono: tuple[np.ndarray, np.ndarray]) -> float:
         """D/C radial contra un diagrama P-M 2D (polígono cerrado M, P)."""
+        if abs(P) < 1e-12 and abs(M) < 1e-12:        # sin demanda
+            return 0.0
         Mp, Pp = poligono
         t = self._rayo_poligono(Mp, Pp, M, P)
         return 1.0 / t if t > 0 else math.inf
@@ -848,10 +855,8 @@ class MotorInteraccion:
         los momentos negativos se interpolan a la misma P en la rama opuesta.
         """
         n = n or self.params.n_puntos_tabla
-        pos, neg = (math.pi / 2, -math.pi / 2) if eje == "x" else (0.0, math.pi)
         k = 1 if eje == "x" else 2
-        esq = self._esquinas_tope(np.array([pos, neg]))
-        cp, cn = self.curva(pos, esq[0]), self.curva(neg, esq[1])
+        cp, cn = self._curvas_eje(eje)
         P, M = cp.Pn, cp.serie("nominal")[k]
         s = np.concatenate([[0], np.cumsum(np.hypot(np.diff(M) / max(np.abs(M).max(), 1e-9),
                                                     np.diff(P) / max(np.abs(P).max(), 1e-9)))])

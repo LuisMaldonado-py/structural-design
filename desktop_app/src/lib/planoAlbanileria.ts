@@ -14,7 +14,7 @@ import { formatoCota, seccionTxt } from "./geometria";
 import { apilarGrupos, cabeTexto, cajaDe, enFilas, lienzo, llamada, nivel, rect, roturaVertical, trasladar, type CajaPlano, type Lienzo } from "./lienzoPlano";
 import { diametroCm } from "./piezasMuro";
 import { JUNTA_LINDERO, ladoLindero } from "./cimientoAlb";
-import { seccionAlb } from "./albanileria3d";
+import { DENTADO, moduloLadrillo, seccionAlb } from "./albanileria3d";
 import type { P2 } from "./piezasTransversales";
 import { H_ACERO, H_TITULO, R_BARRA_MIN, type PlanoMuro } from "./planoMuro";
 import { rotuloEstribosPlano } from "./planoVigaElevacion";
@@ -24,8 +24,6 @@ import { textoRotuloEstribos } from "./rotuloArmado";
 import { rotuloEstribosColumna, textoDistribucion } from "./planoColumna";
 import type { ResumenColumna } from "../types/columnaDTO";
 
-const DENTADO = 0.05;                            // m, la unidad saliente no pasa de 5 cm (E.070 11.2)
-const LARGO_SOGA = 0.25, LARGO_CABEZA = 0.14;    // m, ladrillo King Kong (24 × 13 × 9) con su junta, en soga y en cabeza
 export const JUNTA = 0.012;                      // m, junta de mortero en el corte
 const ANCLAJE_HORIZONTAL = 0.125, GANCHO_HORIZONTAL = 0.10;   // m, el refuerzo horizontal dentro de la columna (8.6.1c)
 const BANDA = 0.30, BANDA_FONDO = 0.15;          // m, terreno a los lados y debajo del cimiento (como el pórtico)
@@ -100,7 +98,7 @@ export interface OpcionesPano {
 export function dibujarPano(L: Lienzo, x0: number, x1: number, y0: number, y1: number, t: number,
                             cfg: Pick<ConfiguracionAlbanileria, "hilada">, o: OpcionesPano = {}): void {
   const { izq = true, der = true, ventanas = [], sinJunta } = o;
-  const h = cfg.hilada, n = Math.max(1, Math.ceil((y1 - y0) / h - 1e-6)), modulo = t < 0.20 - 1e-9 ? LARGO_SOGA : LARGO_CABEZA;
+  const h = cfg.hilada, n = Math.max(1, Math.ceil((y1 - y0) / h - 1e-6)), modulo = moduloLadrillo(t);
   const yk = (k: number) => Math.min(y0 + k * h, y1);
   const xi = (k: number) => x0 + (izq && k % 2 ? DENTADO : 0), xd = (k: number) => x1 - (der && k % 2 ? DENTADO : 0);
   // Bordes: una polilínea escalonada por lado (recta si no hay dentado)

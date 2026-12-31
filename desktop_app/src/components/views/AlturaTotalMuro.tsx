@@ -94,7 +94,10 @@ export function AlturaTotalMuro({ label, nivelActivo, secActiva }: { label: stri
     const niveles = [...ed.niveles].sort((a, b) => a.z - b.z);
     return niveles.flatMap((n) => {
       const pl = ed.placas.find((q) => q.label === label && (q.nivel ?? "") === n.nombre && (q.material ?? "concreto") === "concreto");
-      return pl ? [{ nivel: n.nombre, z: n.z, altura: n.altura, id: `${n.nombre}|${label}`, idPlaca: pl.id, firma: firmaPlaca(ed, label, n.nombre) }] : [];
+      // El punto más alto del muro si termina antes del nivel (techo inclinado)
+      const topes = ed.placas.filter((q) => q.label === label && q.nivel === n.nombre).map((q) => (q.tope?.length ? Math.max(...q.tope.map((t) => t[1])) : n.z));
+      const z = topes.length ? Math.max(...topes) : n.z;
+      return pl ? [{ nivel: n.nombre, z, altura: n.altura - (n.z - z), id: `${n.nombre}|${label}`, idPlaca: pl.id, firma: firmaPlaca(ed, label, n.nombre) }] : [];
     });
   }, [ed, label]);
 

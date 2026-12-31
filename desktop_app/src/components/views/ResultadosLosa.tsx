@@ -7,7 +7,7 @@ import { useId, useMemo, type ReactNode } from "react";
 import { ESCALA_DC, colorDC } from "../../lib/colores";
 import { fmt2, nombreCombo } from "../../lib/geometria";
 import type { MostrarLosa } from "../../store/useLosaStore";
-import type { CamposLosa, ResultadoFranja, ResultadoLosas } from "../../types/losaDTO";
+import { diagramasDe, type CamposLosa, type ResultadoFranja, type ResultadoLosas } from "../../types/losaDTO";
 import { CapaContornos, LeyendaContornos, nivelesContorno, rangoCampo } from "./contornos";
 
 interface Props {
@@ -76,16 +76,19 @@ export function CapaResultadosLosa({ r, mostrar, X, Y, px, caraEn, panos }: Prop
     out.push(<CapaContornos key="contornos" nodos={c.nodos} elems={c.elems} v={v} niveles={nivelesContorno(...rangoCampo(v))} X={X} Y={Y} />);
   }
   if (mostrar === "momentos" || mostrar === "cortantes") {
-    const serie = (t: ResultadoFranja["tramos"][number]) => (mostrar === "momentos" ? t.Mu : t.Vu);
+    // Con alternancia de carga viva, la envolvente: los positivos del máximo y los negativos del mínimo
+    const serie = (t: ResultadoFranja["tramos"][number]) => { const d = diagramasDe(t); return mostrar === "momentos" ? [d.Mmax, d.Mmin] : [d.Vmax, d.Vmin]; };
     // Colores de los diagramas en planta de vigas (PlantaView): momentos y cortantes con los suyos; los valores, del color
     // de su trazo
     const trazo = (pos: boolean) => (mostrar === "momentos" ? (pos ? "var(--sb-mom-pos)" : "var(--sb-mom-neg)") : (pos ? "var(--sb-mpos-stroke)" : "var(--sb-mneg-stroke)"));
-    const vmax = Math.max(1e-6, ...r.franjas.flatMap((f) => f.tramos.flatMap((t) => serie(t).map(Math.abs))));
+    const vmax = Math.max(1e-6, ...r.franjas.flatMap((f) => f.tramos.flatMap((t) => serie(t).flat().map(Math.abs))));
     const esc = ALTO_DIAGRAMA / vmax;
     r.franjas.forEach((f) => f.tramos.forEach((t) => {
-      const v = serie(t);
+      const [max, min] = serie(t);
+      // Lo que se rotula en una estación: M⁻ (o M⁺ si no lo hay) y el mayor |V|
+      const v = max.map((q, i) => (mostrar === "momentos" ? min[i] < 0 : Math.abs(min[i]) > Math.abs(q)) ? min[i] : q);
       ([1, -1] as const).forEach((signo) => {
-        const pts = [puntoFranja(f, t.s[0]), ...t.s.map((s, i) => puntoFranja(f, s, (signo > 0 ? Math.max(0, v[i]) : Math.min(0, v[i])) * esc)), puntoFranja(f, t.s[t.s.length - 1])];
+        const pts = [puntoFranja(f, t.s[0]), ...t.s.map((s, i) => puntoFranja(f, s, (signo > 0 ? Math.max(0, max[i]) : Math.min(0, min[i])) * esc)), puntoFranja(f, t.s[t.s.length - 1])];
         const pos = signo > 0;
         out.push(<polygon key={`${f.id}-${t.k}-${signo}`} points={pts.map(([x, y]) => `${X(x)},${Y(y)}`).join(" ")} pointerEvents="none"
                           fill={mostrar === "momentos" ? (pos ? "var(--sb-mom-pos-fill)" : "var(--sb-mom-neg-fill)") : (pos ? "var(--sb-mpos-fill)" : "var(--sb-mneg-fill)")}
@@ -93,7 +96,8 @@ export function CapaResultadosLosa({ r, mostrar, X, Y, px, caraEn, panos }: Prop
       });
       // Valores: en las caras y en el máximo del tramo
       const kmax = v.reduce((m, q, i) => (Math.abs(q) > Math.abs(v[m]) ? i : m), 0);
-      const kpos = v.reduce((m, q, i) => (q > v[m] ? i : m), 0);
+      const kpos = max.reduce((m, q, i) => (q > max[m] ? i : m), 0);
+      if (mostrar === "momentos" && kpos > 0 && kpos < v.length - 1) v[kpos] = max[kpos];
       const idx = mostrar === "momentos" ? [0, kpos, v.length - 1] : [0, v.length - 1, kmax];
       // Los de las caras, un poco hacia dentro del tramo: no se montan con los del tramo vecino ni con la viga
       const adentro = Math.min(px(16) / 40, t.ln / 4);
@@ -154,6 +158,15 @@ export function LeyendaResultadosLosa({ r, mostrar }: { r: ResultadoLosas; mostr
   if (r.campos && CONTINUOS.includes(mostrar)) {
     const [nombre, unidad, ultimo] = TITULO[mostrar]!;
     return <LeyendaContornos titulo={`${nombre} (${nombreCombo(ultimo ? r.combinacion : "CM+CV")}) [${unidad}]`} niveles={nivelesContorno(...rangoCampo(campo(r.campos, mostrar)))} />;
+  }
+  if (mostrar === "casos") {
+    return (
+      <div className={`${caja} flex items-center gap-2`}>
+        {([["CM + CV", "var(--sb-viva)"], ["CM", "var(--sb-slab)"]] as const).map(([t, color]) => (
+          <span key={t} className="flex items-center gap-1"><span className="inline-block h-[8px] w-[12px] border border-[var(--sb-border-strong)]" style={{ background: color }} />{t}</span>
+        ))}
+      </div>
+    );
   }
   if (mostrar !== "dc") return null;
   const tramos = ESCALA_DC.map((t, i) => [i ? ESCALA_DC[i - 1].hasta : 0, t.hasta, t.color] as const);

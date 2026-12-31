@@ -13,11 +13,13 @@
 // - Eje de la viga a media altura de cada tramo, interrumpido por las vigas que cruzan (achuradas).
 // - Secciones: concreto (con alas y losa si h > .20), estribo redondeado con su gancho, barras del color de su
 //   diámetro, cotas como las de columnas y «SECCIÓN-A» subrayado.
+import { subidaTramo } from "../engine/perfilViga";
 import { formatoCota } from "./geometria";
 import type { Lienzo } from "./lienzoPlano";
 import type { P2 } from "./piezasTransversales";
 import { H_ACERO } from "./planoMuro";
 import { diametroCm } from "./piezasMuro";
+import { ganchoEstribo } from "./seccionDibujo";
 import type { Cota, EstriboRender, PayloadDiseno, SeccionTransversal } from "../types/beamDTO";
 import { anchoRomans } from "./fuenteRomans";
 import { ESTRIBO, anchoRotulo, rotuloEnPlano, type ParteRotulo } from "./rotuloArmado";
@@ -189,14 +191,14 @@ export function armadoVigaPlano(L: Lienzo, a: ArmadoPlano, M: Ubicacion, soloAce
   // Eje a media altura de cada tramo, interrumpido por las vigas que cruzan
   const cruces = (a.vigas_cruzadas ?? []).map((c) => [Math.min(...c.contorno.map((q) => q[0])), Math.max(...c.contorno.map((q) => q[0]))]).sort((p, q) => p[0] - q[0]);
   if (!cimentacion) a.tramos_render.forEach((t) => {
-    const y = 0.5 * (H + t.y_fondo);
+    const y = (x: number) => 0.5 * (H + t.y_fondo + subidaTramo(t, x));
     let x = t.x_inicio;
     cruces.forEach(([x0, x1]) => {
       if (x1 <= t.x_inicio || x0 >= t.x_fin) return;
-      if (x0 > x) L.linea("eje", "guia", [P([x, y]), P([x0, y])]);
+      if (x0 > x) L.linea("eje", "guia", [P([x, y(x)]), P([x0, y(x0)])]);
       x = Math.max(x, x1);
     });
-    if (x < t.x_fin) L.linea("eje", "guia", [P([x, y]), P([t.x_fin, y])]);
+    if (x < t.x_fin) L.linea("eje", "guia", [P([x, y(x)]), P([t.x_fin, y(t.x_fin)])]);
   });
   // Barras y sus rótulos (en coordenadas del payload; el texto se lleva al plano)
   const ocupadas: Caja[] = [], lineas: LineaBarra[] = [], bastones: { r: Rotulo; t: string }[] = [];
@@ -231,9 +233,9 @@ export function armadoVigaPlano(L: Lienzo, a: ArmadoPlano, M: Ubicacion, soloAce
   (a.piel_render ?? []).forEach((q, k) => {
     const t = a.tramos_render[q.tramo_idx];
     if (!t) return;
-    q.ys.forEach((y) => lineas.push({ id: `PIEL_${k}_${y}`, x0: q.x_inicio, x1: q.x_fin, y }));
+    q.ys.forEach((y, i) => lineas.push({ id: `PIEL_${k}_${y}`, x0: q.rangos[i][0], x1: q.rangos[i][1], y }));
     const texto = q.texto.replace(/ø/g, "Ø");
-    bastones.push({ r: { id: `PIEL_${k}`, rangos: [[t.x_inicio, t.x_fin]], yBarra: q.ys[q.ys.length - 1], abajo: false, ancho: anchoRomans(texto, h) + 0.02, alto: h }, t: texto });
+    bastones.push({ r: { id: `PIEL_${k}`, rangos: [[Math.max(t.x_inicio, q.rangos[q.ys.length - 1][0]), Math.min(t.x_fin, q.rangos[q.ys.length - 1][1])]], yBarra: q.ys[q.ys.length - 1], abajo: false, ancho: anchoRomans(texto, h) + 0.02, alto: h }, t: texto });
   });
   // Estribos de suspensión: rectángulo entrecortado y fino (capa de ejes, cian) y su rótulo pegado, antes que los de bastones
   (a.suspensiones ?? []).forEach((s) => {
@@ -249,15 +251,15 @@ export function armadoVigaPlano(L: Lienzo, a: ArmadoPlano, M: Ubicacion, soloAce
   // Estribos y su rótulo bajo las cotas inferiores (una fila más abajo si se montaría sobre el del tramo vecino)
   const yEst = M.y(yRotuloEstribos(a)), filas = filasRotulosEstribos(a, M.x, h);
   a.estribos_render.forEach((e, i) => {
-    e.x_estribos.forEach((x) => L.linea("estribos", "estribo", [P([x, e.y_inferior]), P([x, e.y_superior])], { grosor: diametroM(e.diametro) }));
     const t = a.tramos_render[e.tramo_idx];
+    e.x_estribos.forEach((x) => L.linea("estribos", "estribo", [P([x, e.y_inferior + (t ? subidaTramo(t, x) : 0)]), P([x, e.y_superior])], { grosor: diametroM(e.diametro) }));
     if (t && filas[i] >= 0) rotuloEstribosPlano(L, M.x(0.5 * (t.x_inicio + t.x_fin)), yEst - FILA_ESTRIBOS * filas[i], textoEstribosPlano(e));
   });
   // Estribos de suspensión donde llega una viga secundaria (E.060 11.5.8), en la capa de estribos
-  (a.suspensiones ?? []).forEach((s) => s.x_estribos.forEach((x) => L.linea("estribos", "estribo", [P([x, s.y_inferior]), P([x, s.y_superior])], { grosor: diametroM(s.diametro) })));
+  (a.suspensiones ?? []).forEach((s) => s.x_estribos.forEach((x) => L.linea("estribos", "estribo", [P([x, s.y_inferior + (a.tramos_render[s.tramo_idx] ? subidaTramo(a.tramos_render[s.tramo_idx], x) : 0)]), P([x, s.y_superior])], { grosor: diametroM(s.diametro) })));
   // Acero de piel de cada tramo (lib/pielViga.ts): sus líneas (el rótulo va con los de bastones)
   (a.piel_render ?? []).forEach((q) => {
-    q.ys.forEach((y) => L.linea("acero", "barra", [P([q.x_inicio, y]), P([q.x_fin, y])]));
+    q.ys.forEach((y, i) => L.linea("acero", "barra", [P([q.rangos[i][0], y]), P([q.rangos[i][1], y])]));
   });
   // Dentro de las placas de apoyo largas: sus estribos y el rótulo en dos líneas bajo la viga (lib/estribosApoyo.ts)
   (a.estribos_apoyos ?? []).forEach((ea) => {
@@ -293,7 +295,7 @@ export function seccionVigaPlano(L: Lienzo, xIzq: number, yTop: number, s: Secci
   const xs = s.estribo.map((q) => q[0]), ys = s.estribo.map((q) => q[1]);
   const ex0 = Math.min(...xs), ex1 = Math.max(...xs), ey0 = Math.min(...ys), ey1 = Math.max(...ys);
   const barras = s.varillas.filter((v) => v.cara !== "lateral");
-  const r = Math.max(0.005, Math.min(...barras.map((v) => v.x), ex0 + 0.01) - ex0);
+  const r = Math.max(0.005, (barras.length ? Math.min(...barras.map((v) => v.x)) : ex0 + 0.01) - ex0);
   const arco = (cx: number, cy: number, a0: number): P2[] => [1, 2, 3].map((k) => P(cx + r * Math.cos(a0 + (k * Math.PI) / 8), cy + r * Math.sin(a0 + (k * Math.PI) / 8)));
   const estribo: P2[] = [
     P(ex0 + r, ey0), P(ex1 - r, ey0), ...arco(ex1 - r, ey0 + r, -Math.PI / 2), P(ex1, ey0 + r), P(ex1, ey1 - r), ...arco(ex1 - r, ey1 - r, 0),
@@ -301,7 +303,7 @@ export function seccionVigaPlano(L: Lienzo, xIzq: number, yTop: number, s: Secci
   ];
   const dE = diametroM(/Ø\s*([\d/ ]+")/.exec(s.texto_estribo)?.[1] ?? '3/8"');
   L.linea("acero", "estribo", estribo, { cerrado: true, grosor: dE });
-  s.gancho_estribo.forEach(([p, q]) => L.linea("acero", "estribo", [P(p[0], p[1]), P(q[0], q[1])], { grosor: dE }));
+  ganchoEstribo(ex0, ey1, r, -1).forEach(([p, q]) => L.linea("acero", "estribo", [P(...p), P(...q)], { grosor: dE }));
   s.varillas.forEach((v) => L.barra(P(v.x, v.y), Math.max(0.006, v.r)));
   // Cotas como las de columnas: ancho abajo (texto abajo) y alto a la derecha (texto a la derecha)
   const xa = x0, xb = x0 + b, xCota = x0 + b + (td ? ALA_SECCION : 0) + 0.12;     // sin ala, la cota junto a la cara

@@ -122,6 +122,17 @@ export function losasFisicas(ed: Edificio, d: DatosLosas3D): Losa[] {
   return out;
 }
 
+/** Ladrillo de techo de los aligerados trabajados en «Losas»: el relleno entre viguetas bajo la losa superior (alturas
+ *  desde la cara superior del piso, m), con la dirección de sus viguetas. Para el modelo realista: no es concreto ni entra
+ *  al metrado. Queda 6 mm metido, para que las viguetas asomen. */
+export function ladrillosTecho(ed: Edificio, d: DatosLosas3D): { nivel: string; contorno: [number, number][]; z0: number; z1: number; enX: boolean }[] {
+  return losasFisicas(ed, d).flatMap((l) => {
+    const m = /^(.+)-a\d*(\.\d+)?$/.exec(l.id ?? ""), p = m && d.niveles[l.nivel]?.panos.find((q) => q.id === m[1]);
+    const sec = p && (d.secciones.find((s) => s.nombre === p.seccion) ?? d.secciones[0]);
+    return p && sec ? [{ nivel: l.nivel, contorno: l.poligono as [number, number][], z0: 0.006 - sec.h, z1: -sec.hf, enX: p.direccion === "X" }] : [];
+  });
+}
+
 const REC_CHATA = 0.03;      // m, recubrimiento libre de las chatas (el del motor, losas/chata.py)
 
 /** Abscisas (m desde la cara) de los estribos de un tramo de luz libre L: 1@.05, n@sGrupo desde cada cara y el resto a

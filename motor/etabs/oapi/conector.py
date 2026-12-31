@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import time
 import subprocess
-from typing import Any, Optional
+from typing import Any, List, Optional
 
 
 class ConectorEtabs:
@@ -91,6 +91,14 @@ class ConectorEtabs:
         except Exception as e:
             print(f"    [!] Advertencia al inicializar ETABSv1.Helper con comtypes: {e}")
 
+        # Con varios ETABS abiertos, el que tiene el modelo pedido (GetObject entrega cualquiera de ellos)
+        if helper is not None and self.ruta_modelo:
+            obj = self._instancia_con(helper, self.ruta_modelo)
+            if obj is not None:
+                self.etabs_object, self.sap_model, self.instancia_creada = obj, obj.SapModel, False
+                self._configurar_unidades()
+                return self.sap_model
+
         # Intentar obtener objeto activo del ROT
         if helper is not None:
             try:
@@ -158,6 +166,30 @@ class ConectorEtabs:
         print(f"    [+] Modelo cargado exitosamente en {time.time() - t0:.1f} s.")
         self._configurar_unidades()
         return self.sap_model
+
+    @staticmethod
+    def pids_abiertos() -> List[int]:
+        """Procesos de ETABS en ejecución."""
+        try:
+            r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ETABS.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10)
+        except Exception:
+            return []
+        return [int(p[1].strip('"')) for l in r.stdout.splitlines() if len(p := l.split('","')) > 1 and p[1].strip('"').isdigit()]
+
+    @classmethod
+    def _instancia_con(cls, helper: Any, ruta: str) -> Any:
+        """La instancia abierta cuyo modelo es ``ruta``; None si hay una sola o ninguna lo tiene."""
+        pids = cls.pids_abiertos()
+        if len(pids) < 2:
+            return None
+        for pid in pids:
+            try:
+                obj = helper.GetObjectProcess(cls.PROGID, pid)
+                if obj is not None and os.path.normcase(os.path.abspath(str(obj.SapModel.GetModelFilename(True)))) == os.path.normcase(os.path.abspath(ruta)):
+                    return obj
+            except Exception:
+                continue
+        return None
 
     def _configurar_unidades(self) -> None:
         """Configura unidades estándar de trabajo: 12 = Tonf_m_C."""

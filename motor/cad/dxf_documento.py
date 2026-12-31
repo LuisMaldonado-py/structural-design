@@ -12,11 +12,12 @@ Se usa el mismo código de dibujo que con AutoCAD en vivo: capas, estilos, cotas
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import io
 import math
-from typing import Optional, Any, Dict, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import ezdxf
 from ezdxf.enums import TextEntityAlignment
@@ -238,6 +239,8 @@ class _Cota:
         if "TextPosition" in pr:
             dim.set_location(_xy(pr["TextPosition"]), leader=False, relative=False)
         dim.render()
+        if dim.dimension.dxf.get("text_midpoint") is None:    # texto suprimido (« »): el rótulo va aparte, al costado
+            dim.dimension.dxf.text_midpoint = (*linea, 0.0)
 
 
 @functools.lru_cache(maxsize=None)
@@ -306,13 +309,62 @@ class DocumentoDXF:
         pass
 
     def achurado_patron(self, bucles: List[List[Tuple[float, float]]], patron: str, escala: float, angulo: float,
-                        capa: str) -> None:
+                        capa: str, color: int = 256) -> None:
         """HATCH con un patrón de acadiso.pat (las definiciones de ezdxf, las mismas que dibuja la app: lib/
-        patronesAchurado.ts); los bucles interiores son huecos (estilo Normal, par-impar)."""
+        patronesAchurado.ts); los bucles interiores son huecos (estilo Normal, par-impar). ``color``: ACI; 256, el de la capa."""
         h = self.msp.add_hatch(dxfattribs={"layer": capa})
-        h.set_pattern_fill(patron, color=256, angle=float(angulo), scale=float(escala), definition=_patron(patron))
+        if patron.upper() == "SOLID":                       # puntas de flecha y puntos de las llamadas
+            h.set_solid_fill(color=color)
+        else:
+            h.set_pattern_fill(patron, color=color, angle=float(angulo), scale=float(escala), definition=_patron(patron))
         for b in bucles:
             h.paths.add_polyline_path(b, is_closed=True)
+
+    @contextlib.contextmanager
+    def en_bloque(self, nombre: str, punto: Tuple[float, float]) -> Iterator[None]:
+        """Lo que se dibuje dentro queda en el bloque ``nombre``, insertado una vez en ``punto``: en AutoCAD es una sola
+        pieza, que se mueve o se copia entera y se edita como bloque o descompuesta."""
+        espacio = self.msp
+        self.msp = self.dxf.blocks.new(nombre)
+        try:
+            yield
+        finally:
+            self.msp = espacio
+        ref = self.msp.add_blockref(nombre, punto)
+        campos = {a.dxf.tag: a.dxf.text for a in self.dxf.blocks.get(nombre).query("ATTDEF")}
+        if campos:
+            ref.add_auto_attribs(campos)
+
+    def campo(self, tag: str, pregunta: str, texto: str, p: Tuple[float, float], altura: float, capa: str, estilo: str,
+              centrado: bool) -> None:
+        """Dato que se llena en AutoCAD con doble clic en el bloque (atributo): ``pregunta`` es su nombre en la lista."""
+        a = self.msp.add_attdef(tag, text=texto, height=altura, dxfattribs={"layer": capa, "style": estilo, "prompt": pregunta})
+        est = self.dxf.styles.get(estilo)
+        a.dxf.oblique, a.dxf.width = float(est.dxf.get("oblique", 0.0)), float(est.dxf.get("width", 1.0))
+        a.set_placement(p, align=TextEntityAlignment.MIDDLE_CENTER if centrado else TextEntityAlignment.LEFT)
+
+    def configurar_ploteo(self, x: float, y: float, hoja: Tuple[float, float], mm: float, plotter: str, papel: str, estilo: str) -> None:
+        """La hoja con su esquina superior izquierda en (x, y), lista para imprimir al abrir el .dxf (GeneradorPlanoMurosAutoCAD.
+        configurar_ploteo)."""
+        self.dxf.modelspace().dxf_layout.dxf.update({
+            "plot_configuration_file": plotter, "paper_size": papel, "paper_width": hoja[0], "paper_height": hoja[1],
+            "left_margin": 0.0, "right_margin": 0.0, "top_margin": 0.0, "bottom_margin": 0.0,
+            "plot_window_x1": x, "plot_window_y1": y - hoja[1] * mm, "plot_window_x2": x + hoja[0] * mm, "plot_window_y2": y,
+            "scale_numerator": 1.0, "scale_denominator": mm, "plot_paper_units": 1, "plot_rotation": 0, "plot_type": 4,
+            "current_style_sheet": estilo, "plot_layout_flags": 4 | 32 | 128 | 1024})   # centrado, con estilos y grosores, espacio modelo
+
+    def campo_parrafo(self, tag: str, pregunta: str, texto: str, p: Tuple[float, float], altura: float, capa: str, estilo: str,
+                      centrado: bool, ancho: float, interlinea: float) -> None:
+        """Como ``campo``, de varios renglones: el dato se parte solo al ``ancho`` y queda centrado en altura en p (a la izquierda
+        de su casilla o en su centro)."""
+        from ezdxf.entities import MText
+        self.dxf.dxfversion = "R2018"                       # los atributos de varios renglones no existen en el DXF anterior
+        a = self.msp.add_attdef(tag, dxfattribs={"layer": capa, "prompt": pregunta})
+        a.embed_mtext(MText.new(dxfattribs={
+            "layer": capa, "style": estilo, "char_height": altura, "width": ancho, "insert": p, "attachment_point": 5 if centrado else 4,
+            "line_spacing_style": 2, "line_spacing_factor": interlinea}, doc=self.dxf))
+        a.dxf.text = texto
+        a._embedded_mtext.text = texto                      # type: ignore[union-attr]
 
     def recortar_x(self, xa: float, xb: float, desde: int = 0) -> None:
         """Deja solo lo que cae entre las abscisas ``xa`` y ``xb`` (un tramo de una viga): recorta líneas y polilíneas en

@@ -13,8 +13,10 @@ import { BotonVistaAutocad, VistaPlanoMuro } from "./VistaPlanoMuro";
 /** Valor de una medida para editarlo: dos decimales, tres si los tiene (0.50, 0.175). */
 const valorCota = (v: number): string => (Math.abs(v * 100 - Math.round(v * 100)) > 1e-6 ? v.toFixed(3) : v.toFixed(2));
 
-export function PlanoConZoom({ plano, planos, alEditar }: {
+export function PlanoConZoom({ plano, planos, alEditar, papel }: {
   plano?: PlanoMuro; planos?: PlanoMuro[];
+  /** Como impreso: en negro sobre blanco, con los grosores y la letra de AutoCAD (detalles típicos). */
+  papel?: boolean;
   /** Una cota de detalle cambió en el dibujo: su dato, su nuevo valor y el que tenía (m). */
   alEditar?: (clave: string, nuevo: number, valor: number) => void;
 }) {
@@ -53,11 +55,11 @@ export function PlanoConZoom({ plano, planos, alEditar }: {
   const ox = (w - (x1 - x0) * km) / 2 - x0 * km, oy = (h + (y1 - y0) * km) / 2 + y0 * km;
   return (
     <div ref={ref} className="absolute inset-0 bg-[var(--sb-bg)]">
-      <BotonVistaAutocad fiel={fiel} onCambiar={setVistaAutocadFiel} />
+      {!papel && <BotonVistaAutocad fiel={fiel} onCambiar={setVistaAutocadFiel} />}
       {w > 0 && hoja.length > 0 && (
-        <svg ref={svgRef} width={w} height={h} style={{ background: fiel ? FONDO_AUTOCAD : undefined }}>
+        <svg ref={svgRef} width={w} height={h} style={{ background: papel ? "#fff" : fiel ? FONDO_AUTOCAD : undefined }}>
           <g transform={t.toString()}>
-            {hoja.map((p, i) => <VistaPlanoMuro key={i} plano={p} X={(xc) => ox + (xc / 100) * km} Y={(yc) => oy - (yc / 100) * km} k={km / 100} autocad={fiel ? tinta : undefined}
+            {hoja.map((p, i) => <VistaPlanoMuro key={i} plano={p} X={(xc) => ox + (xc / 100) * km} Y={(yc) => oy - (yc / 100) * km} k={km / 100} autocad={papel || fiel ? tinta : undefined} tinta={papel ? "#000" : undefined}
                                                 alEditar={alEditar ? abrir : undefined} />)}
           </g>
         </svg>

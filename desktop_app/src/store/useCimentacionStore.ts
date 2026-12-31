@@ -401,3 +401,9 @@ export function zapataEn(zapatas: Zapata[], x: number, y: number): Zapata | null
   const t = 0.05;
   return zapatas.find((z) => x >= z.x0 - t && x <= z.x1 + t && y >= z.y0 - t && y <= z.y1 + t) ?? null;
 }
+
+/** Nombre de una columna o placa de la cimentación (su etiqueta de ETABS), no su id del modelo. */
+export const etiquetaElemento = (id: string): string => {
+  const ed = useCimentacionStore.getState().edificioCim ?? useBeamStore.getState().edificio;
+  return ed?.columnas.find((c) => c.id === id)?.label || id.replace(/^[^-]*-/, "");
+};

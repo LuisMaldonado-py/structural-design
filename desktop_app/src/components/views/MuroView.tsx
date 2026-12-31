@@ -12,6 +12,7 @@ import {
 } from "../../store/useMuroStore";
 import type { ArmadoHorizontalMuro, CargaMuro, GrapasAlma, CurvaMC, CurvaPM, PanelMuro, PuntoMC, ResultadoMuro, SeccionMuro, ZonaBordeMuro } from "../../types/muroDTO";
 import { Cargando } from "../ui/Cargando";
+import { EntradaNum } from "../ui/EntradaNum";
 import { BarraMenus, BotonHerramienta, Separador, type ItemMenu } from "../ui/MenuDesplegable";
 import { IcoArmadoAuto, IcoRestablecer } from "../ui/Iconos";
 import { Flotante, HostFlotantes, type Anfitrion } from "../ui/Flotante";
@@ -30,7 +31,7 @@ import { COTA_FILA, COTA_SEP, Cota, CotaAlineada } from "./cotasSeccion";
 import { FondoCuadricula } from "./FondoCuadricula";
 import { ElevacionMuro } from "./AlzadoMuro";
 import { separacionesExternas, textoSeparacion } from "../../lib/separacionesSeccion";
-import { FiltroCasillas, Td, Th } from "./ColumnaView";
+import { BloqueTablas, FiltroCasillas, Nota, TABLA, Td, Th } from "./ColumnaView";
 import { DiagramaPMDiseno, Ejes2D, FS, HALO, InteraccionBiaxial, Leyenda, Marca, escalas, rangoLibre, useTamano, type ContornoCombinacion } from "./graficosComunes";
 import { CasoBorde, GraficoInterseccionCorte, Lienzo, NOMBRE_CASO_BORDE, SUBTITULO_PM, limitesSeccion, nombrePano, numeroPano, rotuloBordeTexto } from "./graficosMuro";
 import { anchoTexto } from "./AlzadoEstribos";
@@ -43,43 +44,6 @@ const COLOR_ANG: Record<number, string> = { 0: "#3b82f6", 180: "#f97316", 90: "#
 // ---------------------------------------------------------------------------
 // Popovers flotantes del lienzo: Zona Confinada, Malla, Verificador, Ejes
 // ---------------------------------------------------------------------------
-/**
- * Entrada numérica que no aplica cada tecla: así se puede escribir «60» sin que el mínimo convierta el «6» en 15,
- * y no se recalcula ni se llena el historial por cada dígito. Aplica al pulsar Enter, al salir del campo o tras una
- * pausa breve (flechas incluidas), en este último caso solo si el valor ya alcanza el mínimo. Un valor vacío o no
- * numérico vuelve al anterior; uno menor que el mínimo se lleva al mínimo al confirmar. Escape descarta lo escrito.
- */
-function EntradaNum({ valor, min, alCambiar, ...resto }: { valor: number; min: number; alCambiar: (v: number) => void } &
-  Omit<React.InputHTMLAttributes<HTMLInputElement>, "value" | "min" | "onChange" | "type">) {
-  const [texto, setTexto] = useState(String(valor));
-  const espera = useRef(0);
-  useEffect(() => setTexto(String(valor)), [valor]);
-  useEffect(() => () => window.clearTimeout(espera.current), []);
-  const aplicar = (s: string) => {
-    window.clearTimeout(espera.current);
-    const v = Number(s);
-    if (s.trim() === "" || !Number.isFinite(v)) { setTexto(String(valor)); return; }
-    const final = Math.max(min, v);
-    setTexto(String(final));
-    if (final !== valor) alCambiar(final);
-  };
-  return (
-    <input type="number" {...resto} value={texto}
-           onChange={(e) => {
-             const s = e.target.value;
-             setTexto(s);
-             window.clearTimeout(espera.current);
-             const v = Number(s);
-             if (s.trim() !== "" && Number.isFinite(v) && v >= min) espera.current = window.setTimeout(() => aplicar(s), 700);
-           }}
-           onBlur={(e) => aplicar(e.target.value)}
-           onKeyDown={(e) => {
-             if (e.key === "Enter") aplicar(e.currentTarget.value);
-             if (e.key === "Escape") { window.clearTimeout(espera.current); setTexto(String(valor)); }
-           }} />
-  );
-}
-
 function PopoverZona({ z, sec, editable }: { z: ZonaBordeMuro; sec: SeccionMuro; editable: boolean }) {
   const ms = useMuroStore(useShallow((q) => ({ restaurarGrapas: q.restaurarGrapas, editarZona: q.editarZona, eliminarZona: q.eliminarZona, seleccionarZona: q.seleccionarZona, setModoLienzo: q.setModoLienzo, setVerificarZona: q.setVerificarZona })));
   const barrasZ = sec.barras.filter((b) => b.zona === z.id);
@@ -1555,9 +1519,10 @@ function TablaParesMuro({ r }: { r: ResultadoMuro }) {
   return (
     <div className="flex h-full flex-col">
       <div className="sb-scroll min-h-0 flex-1 overflow-auto">
-        <table className="w-full border-collapse text-[10.5px]">
+        <BloqueTablas>
+        <table className={`${TABLA} text-[10.5px]`}>
           <thead className="sticky top-0 bg-[var(--sb-bg)]">
-            <tr><Th izq>Combinación</Th><Th izq>Extremo</Th><Th>Pu</Th><Th>Mu3</Th><Th>Mu2</Th><Th>ϕPn</Th><Th>ϕMn3</Th><Th>ϕMn2</Th><Th>D/C</Th><Th izq>Estado</Th></tr>
+            <tr><Th izq>Combinación</Th><Th>Extremo</Th><Th>Pu</Th><Th>Mu3</Th><Th>Mu2</Th><Th>ϕPn</Th><Th>ϕMn3</Th><Th>ϕMn2</Th><Th>D/C</Th><Th>Estado</Th></tr>
             <tr className="border-b border-[var(--sb-border)]">
               <th className="px-1 py-[2px] font-normal">
                 <FiltroCasillas titulo="Filtrar por combinación" todas="Todas" opciones={combos.map((c) => ({ valor: c, texto: nombreCombo(c) }))} fuera={sinCombos} onCambio={setSinCombos} />
@@ -1571,16 +1536,17 @@ function TablaParesMuro({ r }: { r: ResultadoMuro }) {
           <tbody>
             {filas.map((f) => (
               <tr key={`${f.ubicacion}-${f.combo}`} className={Math.abs(f.dc - gob) < 1e-4 ? "bg-[var(--sb-hover-ui)]" : ""}>
-                <Td izq>{nombreCombo(f.combo)}</Td><Td izq>{nombreExtremo(f.ubicacion)}</Td>
+                <Td izq>{nombreCombo(f.combo)}</Td><Td>{nombreExtremo(f.ubicacion)}</Td>
                 <Td>{fmt2(f.P)}</Td><Td>{fmt2(f.M3)}</Td><Td>{fmt2(f.M2)}</Td>
                 <Td>{cap(f.phiPn)}</Td><Td>{cap(f.phiM3)}</Td><Td>{cap(f.phiM2)}</Td>
-                <Td mal={f.dc > 1} fuerte>{f.dc.toFixed(3)}</Td><Td izq mal={f.dc > 1}>{f.dc <= 1 ? "Cumple" : "No cumple"}</Td>
+                <Td mal={f.dc > 1} fuerte>{f.dc.toFixed(3)}</Td><Td mal={f.dc > 1}>{f.dc <= 1 ? "Cumple" : "No cumple"}</Td>
               </tr>
             ))}
             {!todos.length && <tr><Td izq>Sin pares: cargue las fuerzas de la placa.</Td></tr>}
             {todos.length > 0 && !filas.length && <tr><td colSpan={10} className="px-1.5 py-1 text-[var(--sb-text-dim)]">Ningún par con este filtro.</td></tr>}
           </tbody>
         </table>
+        </BloqueTablas>
       </div>
     </div>
   );
@@ -1820,10 +1786,12 @@ function TablaMC({ c }: { c: CurvaMC }) {
   );
   return (
     <div className="sb-scroll h-full overflow-auto p-2 text-[10.5px]">
-      <table className="w-full whitespace-nowrap tabular-nums">
+      <BloqueTablas>
+      <table className={`${TABLA} whitespace-nowrap`}>
         <thead><tr>{["εc", "E.N. (m)", "εs", "Cc (tonf)", "Cs (tonf)", "Ts (tonf)", "φ (1/m)", "M (tonf·m)"].map((t) => <Th key={t}>{t}</Th>)}</tr></thead>
         <tbody>{filas.flatMap((p, i) => [...(p3 && i === i3 ? [fila(p3, "p3", true)] : []), fila(p, String(i))])}</tbody>
       </table>
+      </BloqueTablas>
     </div>
   );
 }
@@ -1903,16 +1871,10 @@ function PanelMC({ r }: { r: ResultadoMuro }) {
 const Ok = ({ v }: { v: boolean }) => <span className={v ? "text-[var(--sb-ok)]" : "text-[var(--sb-fail)]"}>{v ? "✓" : "✕"}</span>;
 /** Medidas en cm sin ceros de sobra: 30, 17.5. */
 const cm1 = (v: number) => `${+v.toFixed(1)}`;
-/** Tablas como las de columnas (Th, Td de ColumnaView), ajustadas a su contenido. */
-const TABLA = "border-collapse tabular-nums";
-
 /** Título de sección como en las verificaciones de columnas. */
 function Seccion({ titulo, children }: { titulo: string; children: ReactNode }) {
   return <div className="mb-3"><div className="mb-1 font-semibold">{titulo}</div>{children}</div>;
 }
-
-/** Línea de datos bajo un título: no ensancha el bloque (lo miden las tablas), se parte a su ancho. */
-const Nota = ({ children }: { children: ReactNode }) => <div className="mb-1 w-0 min-w-full text-[var(--sb-text-dim)]">{children}</div>;
 
 /** `sec`: la sección completa del editor. Paños y bordes se nombran siempre con ella, como en la elevación y en CORTE: la
  *  de una subsección (r.seccion) es recortada, sus paños se filtran y la numeración se correría. */
@@ -1920,12 +1882,11 @@ function TablasDiseno({ r, sec }: { r: ResultadoMuro; sec: SeccionMuro }) {
   const zv = r.zona_vigas ?? [];
   return (
     <div className="sb-scroll h-full overflow-auto p-2 text-[10.5px]">
-      {/* Un bloque centrado del ancho de la tabla mayor: títulos y tablas alineados a su izquierda */}
-      <div className="mx-auto w-fit max-w-full">
+      <BloqueTablas>
         <Seccion titulo={`Flexocompresión biaxial (excentricidad constante) · D/C máx ${fmt2(r.flexocompresion.dc)}`}>
-          <table className={TABLA}><thead><tr><Th izq>Combinación</Th><Th izq>Extremo</Th><Th>Pu</Th><Th>Mu3</Th><Th>Mu2</Th><Th>D/C</Th></tr></thead>
+          <table className={TABLA}><thead><tr><Th izq>Combinación</Th><Th>Extremo</Th><Th>Pu</Th><Th>Mu3</Th><Th>Mu2</Th><Th>D/C</Th></tr></thead>
             <tbody>{r.flexocompresion.filas.map((f, i) => (
-              <tr key={i}><Td izq>{nombreCombo(f.combo)}</Td><Td izq>{textoUbicacion(f.ubicacion)}</Td><Td>{fmt2(f.P)}</Td><Td>{fmt2(f.M3)}</Td><Td>{fmt2(f.M2)}</Td><Td mal={f.dc > 1}>{fmt2(f.dc)}</Td></tr>
+              <tr key={i}><Td izq>{nombreCombo(f.combo)}</Td><Td>{textoUbicacion(f.ubicacion)}</Td><Td>{fmt2(f.P)}</Td><Td>{fmt2(f.M3)}</Td><Td>{fmt2(f.M2)}</Td><Td mal={f.dc > 1}>{fmt2(f.dc)}</Td></tr>
             ))}</tbody></table>
         </Seccion>
         {Object.entries(r.corte).map(([eje, c]) => (
@@ -1934,19 +1895,19 @@ function TablasDiseno({ r, sec }: { r: ResultadoMuro; sec: SeccionMuro }) {
               Acv = {(c.paneles.reduce((s, q) => s + q.t * q.d, 0) / 1e4).toFixed(3)} m² · Vc = {fmt2(c.Vc)} tonf · Vs = {fmt2(c.Vs)} tonf · Vn máx = {fmt2(c.Vn_max)} tonf
               {c.paneles.map((p) => ` · ${nombrePano(sec, p.panel)}: lw = ${fmt2(p.lw / 100)} m, αc = ${fmt2(p.alfa_c)}, ρh = ${(p.rho_h * 100).toFixed(3)} %, ϕVn = ${fmt2(p.phiVn ?? 0)} tonf`).join("")}
             </Nota>
-            <table className={TABLA}><thead><tr><Th izq>Combinación</Th><Th izq>Extremo</Th><Th>Vua</Th><Th>Mua</Th><Th>Mn</Th><Th>Factor</Th><Th>Vu</Th><Th>D/C</Th></tr></thead>
+            <table className={TABLA}><thead><tr><Th izq>Combinación</Th><Th>Extremo</Th><Th>Vua</Th><Th>Mua</Th><Th>Mn</Th><Th>Factor</Th><Th>Vu</Th><Th>D/C</Th></tr></thead>
               <tbody>{c.filas.map((f, i) => (
-                <tr key={i}><Td izq>{nombreCombo(f.combo)}</Td><Td izq>{textoUbicacion(f.ubicacion)}</Td><Td>{fmt2(f.Vua)}</Td><Td>{fmt2(f.Mua)}</Td><Td>{f.Mn != null ? fmt2(f.Mn) : "-"}</Td>
+                <tr key={i}><Td izq>{nombreCombo(f.combo)}</Td><Td>{textoUbicacion(f.ubicacion)}</Td><Td>{fmt2(f.Vua)}</Td><Td>{fmt2(f.Mua)}</Td><Td>{f.Mn != null ? fmt2(f.Mn) : "-"}</Td>
                   <Td>{fmt2(f.factor)}</Td><Td>{fmt2(f.Vu)}</Td><Td mal={f.dc > 1}>{fmt2(f.dc)}</Td></tr>
               ))}</tbody></table>
           </Seccion>
         ))}
         <Seccion titulo={`Elementos de borde · δu/hm = ${r.bordes.delta_hm.toFixed(4)} (E.060 21.9.7.4 y 21.9.7.5)`}>
-          <table className={TABLA}><thead><tr><Th izq>Plano</Th><Th izq>Lado comp.</Th><Th izq>Combinación crítica</Th><Th>Pu</Th><Th>c</Th><Th>c lím</Th><Th izq>Requiere</Th><Th>Lb act.</Th><Th>L conf.</Th><Th>σ</Th><Th>0.2f'c</Th></tr></thead>
+          <table className={TABLA}><thead><tr><Th izq>Plano</Th><Th>Lado comp.</Th><Th>Combinación crítica</Th><Th>Pu</Th><Th>c</Th><Th>c lím</Th><Th>Requiere</Th><Th>Lb act.</Th><Th>L conf.</Th><Th>σ</Th><Th>0.2f'c</Th></tr></thead>
             <tbody>{r.bordes.planos.map((p, i) => (
-              <tr key={i}><Td izq>M{p.eje === "2" ? "3" : "2"}</Td><Td izq>{p.lado}</Td><Td izq>{nombreCombo(p.critico.combo)}</Td><Td>{fmt2(p.critico.P)}</Td>
+              <tr key={i}><Td izq>M{p.eje === "2" ? "3" : "2"}</Td><Td>{p.lado}</Td><Td>{nombreCombo(p.critico.combo)}</Td><Td>{fmt2(p.critico.P)}</Td>
                 <Td fuerte><span style={{ color: COLOR_C }}>{cm1(p.critico.c)}</span></Td><Td>{cm1(p.c_lim)}</Td>
-                <Td izq><span className={p.requiere ? "text-[var(--sb-label-orange)]" : "text-[var(--sb-ok)]"}>{p.requiere ? "Sí" : "No"}</span></Td>
+                <Td><span className={p.requiere ? "text-[var(--sb-label-orange)]" : "text-[var(--sb-ok)]"}>{p.requiere ? "Sí" : "No"}</span></Td>
                 <Td>{cm1(p.lb_actual ?? 0)}</Td><Td mal={p.lb_cumple === false} fuerte={p.lb_cumple === false}>{p.requiere ? cm1(p.l_conf) : "-"}</Td>
                 <Td>{fmt2(p.sigma_max ?? p.critico.sigma)}</Td><Td>{fmt2(p.sigma_lim)}</Td></tr>
             ))}</tbody></table>
@@ -1957,31 +1918,31 @@ function TablasDiseno({ r, sec }: { r: ResultadoMuro; sec: SeccionMuro }) {
             <tbody>{r.cuantias.filas.map((f, i) => f.es_borde
               ? <tr key={i}><Td izq>{numeroPano(sec, f.panel)}</Td><Td>{cm1(f.t)}</Td><td colSpan={7} className="border-b border-[var(--sb-border)] px-1.5 py-[2px] text-[var(--sb-text-dim)]">elemento de borde, sin alma</td></tr>
               : <tr key={i}><Td izq>{numeroPano(sec, f.panel)}</Td><Td>{cm1(f.t)}</Td><Td>{(f.rho_h * 100).toFixed(3)} %</Td><Td>{(f.rho_v * 100).toFixed(3)} %</Td><Td>{(f.rho_v_min * 100).toFixed(3)} %</Td>
-                  <Td>{cm1(f.s_v)}</Td><Td>{cm1(f.s_h)}</Td><Td>{cm1(f.s_max)}</Td><Td izq><Ok v={f.cumple} /></Td></tr>)}</tbody></table>
+                  <Td>{cm1(f.s_v)}</Td><Td>{cm1(f.s_h)}</Td><Td>{cm1(f.s_max)}</Td><Td><Ok v={f.cumple} /></Td></tr>)}</tbody></table>
         </Seccion>
         <Seccion titulo="Refuerzo transversal de bordes (E.060 21.9.7.6 / ACI 318 18.10.6.4)">
-          <table className={TABLA}><thead><tr><Th izq>Zona</Th><Th>b × L (cm)</Th><Th izq>Colocado</Th><Th>s máx</Th><Th>Ash ⊥L req / prov</Th><Th>Ash ⊥b req / prov</Th><Th>hx / máx</Th><Th /></tr></thead>
+          <table className={TABLA}><thead><tr><Th izq>Zona</Th><Th>b × L (cm)</Th><Th>Colocado</Th><Th>s máx</Th><Th>Ash ⊥L req / prov</Th><Th>Ash ⊥b req / prov</Th><Th>hx / máx</Th><Th /></tr></thead>
             <tbody>{r.transversal_bordes.map((z) => {
               const ash = (n: string) => z.checks.find((c) => c.nombre.startsWith(n));
               const cel = (n: string) => { const c = ash(n); return c ? <span className={c.cumple ? "" : "font-semibold text-[var(--sb-fail)]"}>{fmt2(c.limite)} / {fmt2(c.valor)}</span> : "-"; };
               // El rótulo del plano: la misma cuenta de estribos y grapas que el dibujo, el verificador y la memoria
               const zona = sec.zonas.find((q) => q.id === z.zona);
               return <tr key={z.zona}><Td izq>{z.zona}</Td><Td>{cm1(z.b)} × {cm1(z.L)}</Td>
-                <Td izq>{zona ? rotuloBordeTexto([zona], sec)[1] : "-"}</Td>
+                <Td>{zona ? rotuloBordeTexto([zona], sec)[1] : "-"}</Td>
                 <Td>{cm1(z.s_max)}</Td><Td>{cel("Ash ⊥ L")}</Td><Td>{cel("Ash ⊥ b")}</Td>
-                <Td>{cm1(z.hx)} / {cm1(z.hx_max)}</Td><Td izq><Ok v={z.cumple} /></Td></tr>;
+                <Td>{cm1(z.hx)} / {cm1(z.hx_max)}</Td><Td><Ok v={z.cumple} /></Td></tr>;
             })}</tbody></table>
         </Seccion>
         {zv.length > 0 && (
           <Seccion titulo="Zona bajo vigas (E.060 21.9.3.5)">
-            <table className={TABLA}><thead><tr><Th izq>Viga</Th><Th izq>Paño</Th><Th>b</Th><Th>Mu</Th><Th>ϕMn</Th><Th>D/C</Th><Th /></tr></thead>
+            <table className={TABLA}><thead><tr><Th izq>Viga</Th><Th>Paño</Th><Th>b</Th><Th>Mu</Th><Th>ϕMn</Th><Th>D/C</Th><Th /></tr></thead>
               <tbody>{zv.map((z, i) => (
-                <tr key={i}><Td izq>{z.viga}</Td><Td izq>{numeroPano(sec, z.panel)}</Td><Td>{cm1(z.b)}</Td><Td>{fmt2(z.Mu)}</Td><Td>{fmt2(z.phiMn)}</Td>
-                  <Td mal={z.dc > 1}>{fmt2(z.dc)}</Td><Td izq><Ok v={z.cumple} /></Td></tr>
+                <tr key={i}><Td izq>{z.viga}</Td><Td>{numeroPano(sec, z.panel)}</Td><Td>{cm1(z.b)}</Td><Td>{fmt2(z.Mu)}</Td><Td>{fmt2(z.phiMn)}</Td>
+                  <Td mal={z.dc > 1}>{fmt2(z.dc)}</Td><Td><Ok v={z.cumple} /></Td></tr>
               ))}</tbody></table>
           </Seccion>
         )}
-      </div>
+      </BloqueTablas>
     </div>
   );
 }
@@ -2011,6 +1972,7 @@ function TablaCargas({ id, sub }: { id: string; sub?: SubseccionDiseno }) {
   const par = (t: string, el: ReactNode) => <label className="flex items-center gap-1"><span className="text-[var(--sb-text-dim)]">{t}</span>{el}</label>;
   return (
     <div className="sb-scroll h-full overflow-auto p-2 text-[10.5px]">
+      <BloqueTablas>
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
         {op && par("hm (m)", <input className="sb-input w-[50px] px-1 text-right tabular-nums" defaultValue={op.hm} key={`hm${op.hm}`} onBlur={(e) => ms.setOpciones({ hm: leerNumero(e.target.value, op.hm, { min: 0.1 }) })} />)}
         {op && (["X", "Y"] as const).map((d) => {
@@ -2042,7 +2004,7 @@ function TablaCargas({ id, sub }: { id: string; sub?: SubseccionDiseno }) {
         {!sub && <button type="button" className="sb-btn" disabled={ms.ocupado} title="Lee del ETABS abierto las fuerzas de la placa por caso (CM, CV, SX, SY asignados al importar) y arma las combinaciones de la E.060" onClick={() => void ms.leerEtabs()}>Leer de ETABS</button>}
         <button type="button" className="sb-btn" onClick={() => ms.setCargas([...cargas, { combo: `C${cargas.length + 1}`, P: 0, M2: 0, M3: 0, V2: 0, V3: 0, ubicacion: "Bottom", sismica: true }])}>+ Fila</button>
       </div>
-      <table className={TABLA}><thead><tr><Th izq>Combinación</Th><Th izq>Extremo</Th><Th>P</Th><Th>M2</Th><Th>M3</Th><Th>V2</Th><Th>V3</Th><Th izq>Sismo</Th><Th /></tr></thead>
+      <table className={`${TABLA} [&_td]:text-center [&_td:first-child]:text-left`}><thead><tr><Th izq>Combinación</Th><Th>Extremo</Th><Th>P</Th><Th>M2</Th><Th>M3</Th><Th>V2</Th><Th>V3</Th><Th>Sismo</Th><Th /></tr></thead>
         <tbody>{cargas.map((c, i) => (
           <tr key={i}>
             <td><input className="sb-input w-[150px] px-1" defaultValue={c.combo} key={`n${i}${c.combo}`} onBlur={(e) => editar(i, "combo", e.target.value)} /></td>
@@ -2056,6 +2018,7 @@ function TablaCargas({ id, sub }: { id: string; sub?: SubseccionDiseno }) {
             <td><button type="button" title="Quitar" className="px-1 text-[var(--sb-text-dim)] hover:text-[var(--sb-fail)]" onClick={() => ms.setCargas(cargas.filter((_, j) => j !== i))}>×</button></td>
           </tr>
         ))}</tbody></table>
+      </BloqueTablas>
     </div>
   );
 }
@@ -2076,15 +2039,14 @@ export function MuroView() {
   const sec = id ? ms.secciones[id] : undefined;
   const r = id ? ms.resultados[id] : undefined;
   const err = id ? ms.errores[id] : undefined;
-  // Ventanas flotantes: pueden ir a cualquier parte del editor, pero se abren en el panel de la derecha (libre mientras
-  // se dibuja o edita)
+  // Ventanas flotantes: pueden ir a cualquier parte del editor, pero se abren en el panel de la derecha
   const [capaFlotantes, setCapaFlotantes] = useState<HTMLDivElement | null>(null);
   const zonaLibre = useRef<HTMLDivElement>(null);
   const hostFlotantes = useMemo<Anfitrion | null>(() => capaFlotantes && {
     el: capaFlotantes,
     zona: () => {
-      const a = capaFlotantes.getBoundingClientRect(), b = zonaLibre.current?.getBoundingClientRect() ?? a;
-      return { x: b.left - a.left, y: b.top - a.top, w: b.width, h: b.height };
+      const a = capaFlotantes.getBoundingClientRect(), b = zonaLibre.current?.getBoundingClientRect();
+      return b ? { x: b.left - a.left, y: b.top - a.top, w: b.width } : null;
     },
   }, [capaFlotantes]);
   const vertical = w > 0 && w < 760;
@@ -2241,7 +2203,7 @@ export function BarraMuro() {
       <Separador />
       {/* Mismo juego y orden que la barra de columnas */}
       {!cad && (
-        <BotonHerramienta titulo="Armado automático: bordes, malla, estribos y grapas (descarta ediciones)" onClick={() => void ms.armadoAutomatico()} deshabilitado={!sec || !editable || ms.ocupado}>
+        <BotonHerramienta titulo="Armado automático por flexocompresión (descarta ediciones)" onClick={() => void ms.armadoAutomatico()} deshabilitado={!sec || !editable || ms.ocupado}>
           <IcoArmadoAuto size={13} />
         </BotonHerramienta>
       )}

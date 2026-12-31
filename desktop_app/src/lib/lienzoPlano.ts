@@ -170,6 +170,42 @@ export function cajasPoligono(pz: number[][]): CajaPlano[] {
   return Math.abs(areaPol(pz)) >= 0.75 * (c.x1 - c.x0) * (c.y1 - c.y0) ? [[c.x0, c.y0, c.x1, c.y1]] : [];
 }
 
+/** Producto escalar relativo de los lados que llegan a cada vértice: ≈ 0 en un ángulo recto. */
+const cosenos = (pz: P2[]): number[] => pz.map((p, i) => {
+  const a = pz[(i + pz.length - 1) % pz.length], b = pz[(i + 1) % pz.length], u = [p[0] - a[0], p[1] - a[1]], v = [b[0] - p[0], b[1] - p[1]];
+  return (u[0] * v[0] + u[1] * v[1]) / (Math.hypot(u[0], u[1]) * Math.hypot(v[0], v[1]) || 1);
+});
+const deAngulosRectos = (pz: P2[]): boolean => cosenos(pz).every((c) => Math.abs(c) <= 0.02);
+
+/** Franjas verticales de una huella entre sus vértices: cada una con sus lados de abajo y de arriba, inclinados si lo son los
+ *  de la huella: [[x0, y], [x1, y], [x1, y], [x0, y]]. */
+function franjas(pz: P2[]): P2[][] {
+  const xs = pz.map((p) => p[0]).sort((a, b) => a - b).filter((x, i, v) => i === 0 || x - v[i - 1] > 1e-3);
+  const en = ([a, b]: [P2, P2], x: number) => a[1] + (b[1] - a[1]) * Math.min(1, Math.max(0, (x - a[0]) / (b[0] - a[0])));
+  return xs.slice(1).flatMap((x1, i) => {
+    const x0 = xs[i], xm = (x0 + x1) / 2;
+    const ls = pz.map((a, k): [P2, P2] => [a, pz[(k + 1) % pz.length]]).filter(([a, b]) => (a[0] - xm) * (b[0] - xm) < 0).sort((p, q) => en(p, xm) - en(q, xm));
+    return ls.filter((_, j) => j % 2 === 0 && j + 1 < ls.length).map((l, j): P2[] => [[x0, en(l, x0)], [x1, en(l, x1)], [x1, en(ls[2 * j + 1], x1)], [x0, en(ls[2 * j + 1], x0)]]);
+  });
+}
+
+/** Huella de una columna en piezas convexas para recortar losas y muros a su cara. Solo se parte la no típica con entrantes
+ *  (forma «P»: con lados inclinados o más vértices que una T); R, C, T y L quedan enteras y se recortan como siempre. */
+export function piezasColumna(h: P2[]): P2[][] {
+  if (esConvexa(h) || (h.length <= 8 && deAngulosRectos(h))) return [h];
+  return franjas(h).map((q) => q.filter((p, i) => { const a = q[(i + 3) % 4]; return Math.hypot(p[0] - a[0], p[1] - a[1]) > 1e-6; }));
+}
+
+/** Huella de una columna para `cajasPoligono`: la no típica («P») con lados inclinados, en peldaños de 10 cm de alto como
+ *  máximo (y no menos de 2 de ancho); las demás, ella. */
+export function peldanosColumna(h: P2[], forma?: string): P2[][] {
+  if (forma !== "P" || h.every((p, i) => { const q = h[(i + 1) % h.length]; return Math.abs(p[0] - q[0]) < 1e-4 || Math.abs(p[1] - q[1]) < 1e-4; })) return [h];
+  return franjas(h).flatMap(([a, b, c, d]) => {
+    const dx = b[0] - a[0], di = b[1] - a[1], ds = c[1] - d[1], n = Math.max(1, Math.min(Math.ceil(Math.max(Math.abs(di), Math.abs(ds)) / 0.1), Math.floor(dx / 0.02)));
+    return Array.from({ length: n }, (_, k) => { const m = (k + 0.5) / n; return rect(a[0] + (dx * k) / n, a[1] + di * m, a[0] + (dx * (k + 1)) / n, d[1] + ds * m); });
+  });
+}
+
 /** Borde de la unión de cajas que no se solapan, sin las líneas entre ellas ni lo que va contra las cajas `tapadas`
  *  (su cara ya está dibujada): el contorno de un achurado recortado. */
 export function bordeCajas(cajas: CajaPlano[], tapadas: CajaPlano[] = []): [P2, P2][] {
@@ -192,10 +228,14 @@ export function bordeCajas(cajas: CajaPlano[], tapadas: CajaPlano[] = []): [P2, 
   return out;
 }
 
+function esConvexa(pz: P2[]): boolean {
+  const signo = pz.map((a, i) => { const b = pz[(i + 1) % pz.length], c = pz[(i + 2) % pz.length]; return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]); });
+  return signo.every((s) => s >= -1e-9) || signo.every((s) => s <= 1e-9);
+}
+
 /** Piezas convexas de una huella: ella si es convexa, sus cajas si es ortogonal (T, L) y si no su envolvente. */
 function convexas(pz: P2[]): P2[][] {
-  const signo = pz.map((a, i) => { const b = pz[(i + 1) % pz.length], c = pz[(i + 2) % pz.length]; return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]); });
-  if (signo.every((s) => s >= -1e-9) || signo.every((s) => s <= 1e-9)) return [pz];
+  if (esConvexa(pz)) return [pz];
   const cajas = cajasPoligono(pz);
   if (cajas.length > 1) return cajas.map((q) => rect(...q));
   // Envolvente (cadena monótona)
@@ -220,7 +260,9 @@ function semiplano(pz: P2[], a: P2, b: P2): P2[] {
  *  muro unido en inglete a una placa) queda entero. */
 export function restarHuellas(pz: P2[], quita: P2[][]): P2[][] {
   let piezas: P2[][] = [pz];
-  quita.flatMap(convexas).forEach((c0) => {
+  // Solo las huellas cuya caja toca la de la pieza: las demás no le quitan nada
+  const k = cajaPol(pz), cerca = quita.filter((q) => { const c = cajaPol(q); return !(k.x0 >= c.x1 || k.x1 <= c.x0 || k.y0 >= c.y1 || k.y1 <= c.y0); });
+  cerca.flatMap(convexas).forEach((c0) => {
     const c = areaPol(c0) < 0 ? [...c0].reverse() : c0, cc = cajaPol(c);
     piezas = piezas.flatMap((p) => {
       const cp = cajaPol(p);
@@ -485,7 +527,7 @@ export function apoyosPlanta(L: Lienzo, piezas: { nombre: string; pz: P2[]; fuer
   piezas.forEach(({ nombre, pz, fuera }) => {
     L.linea("columnas_planta", "limite", pz, { cerrado: true });
     const c = cajaPol(pz);
-    achurarApoyo(L, [pz], nombre ? nombrePlanta(L, nombre, pz, [(c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2], pz.length === 4, evitar, fuera) : null);
+    achurarApoyo(L, [pz], nombre ? nombrePlanta(L, nombre, pz, [(c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2], pz.length === 4 && deAngulosRectos(pz), evitar, fuera) : null);
   });
 }
 
@@ -496,7 +538,7 @@ export function apoyosPlanta(L: Lienzo, piezas: { nombre: string; pz: P2[]; fuer
  *  su relleno y su rayado llegan a la cara. */
 export function murosUnidosPlanta(L: Lienzo, placas: { id: string; nombre: string; alb: boolean; x1: number; y1: number; x2: number; y2: number }[], unidos: MurosUnidos, columnas: P2[][] = []): void {
   const concreto = placas.filter((q) => !q.alb && unidos.contornos.has(q.id)).map((q) => unidos.contornos.get(q.id)!);
-  const grupos = new Map<string, (typeof placas)[number][]>();
+  const huellas = columnas.flatMap(piezasColumna), grupos = new Map<string, (typeof placas)[number][]>();
   placas.filter((q) => unidos.contornos.has(q.id)).forEach((q) => grupos.set(`${q.nombre}|${q.alb}`, [...(grupos.get(`${q.nombre}|${q.alb}`) ?? []), q]));
   // Cada borde exterior, al muro del paño más cercano
   const deGrupo = new Map<string, [P2, P2][]>();
@@ -508,7 +550,7 @@ export function murosUnidosPlanta(L: Lienzo, placas: { id: string; nombre: strin
     const alb = qs[0].alb, capa: CapaPlano = alb ? "albanileria" : "columnas_planta";
     // Lo que lo tapa: solo las huellas que tocan su caja
     const cg = cajaPol(qs.flatMap((q) => unidos.contornos.get(q.id)!));
-    const quita = (alb ? [...columnas, ...concreto] : columnas).filter((pz) => { const o = cajaPol(pz); return o.x0 < cg.x1 && o.x1 > cg.x0 && o.y0 < cg.y1 && o.y1 > cg.y0; });
+    const quita = (alb ? [...huellas, ...concreto] : huellas).filter((pz) => { const o = cajaPol(pz); return o.x0 < cg.x1 && o.x1 > cg.x0 && o.y0 < cg.y1 && o.y1 > cg.y0; });
     const contornos = qs.flatMap((q) => restarHuellas(unidos.contornos.get(q.id)!, quita));
     if (contornos.length) L.rellenar(capa, contornos);
     // Sus bordes, unidos en polilíneas: una placa en L o en T sola es un contorno cerrado; si llega a una columna, va de

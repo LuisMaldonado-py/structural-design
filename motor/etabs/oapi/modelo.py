@@ -165,6 +165,13 @@ class SeccionFrameModelo(_Serializable):
     # T y L («Mirror about 2 / 3»): sin espejo, el ala de la T queda hacia +2 y la esquina de la L en (−2, +3)
     espejo2: bool = False
     espejo3: bool = False
+    # Sección no prismática (cartela) con extremos rectangulares: por segmento, de I a J, [t3 inicio, t2 inicio, t3 fin,
+    # t2 fin, largo, tipo]; tipo 1: largo relativo, 2: absoluto (m). ``t3`` y ``t2`` quedan en 0
+    segmentos: List[List[float]] = field(default_factory=list)
+    # Sección del Section Designer que no es rectangular ni circular, trapezoidal o cruz (forma «poligonal»): vértices [u2, u3]
+    # (m), antihorario y con el centro de su caja (t3 x t2) en (0, 0)
+    contorno: List[Vec] = field(default_factory=list)
+    motivo_sin_medidas: str = ""                # por qué no se pudo usar su geometría: «es hueca y no se diseña»…
 
 
 @dataclass
@@ -289,6 +296,8 @@ class AreaModelo(_Serializable):
     x2: Optional[float] = None        # Extremo 2 en planta para muros
     y2: Optional[float] = None
     longitud: float = 0.0             # Longitud del muro en planta
+    # Muros: borde superior real [[d, z], ...], d (m) desde (x1, y1); vacío si es horizontal (``poligono`` ya lo dice)
+    tope: List[List[float]] = field(default_factory=list)
     extruido: Optional[ExtruidoArea] = None
     # Losas: ángulo del eje local 1 con +X (grados), carga uniforme de gravedad por patrón (tonf/m² hacia abajo) y
     # bordes con el momento liberado (edge release; borde k va del vértice k al k + 1, desde 0)

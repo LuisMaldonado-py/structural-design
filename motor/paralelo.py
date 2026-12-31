@@ -8,6 +8,7 @@ intérpretes en Windows cuesta ~1 s), y se cierra solo tras ``ESPERA_CIERRE_S`` 
 from __future__ import annotations
 
 import atexit
+import multiprocessing
 import os
 import sys
 import threading
@@ -25,8 +26,17 @@ _TEMPORIZADOR: Optional[threading.Timer] = None
 _CANDADO = threading.RLock()
 
 
+def _terminar_con_el_motor() -> None:
+    motor = multiprocessing.parent_process()
+    if motor is not None:
+        motor.join()
+        os._exit(0)
+
+
 def _iniciar_trabajador() -> None:
     sys.stdout = sys.stderr
+    # Al cerrar la app el motor se corta sin pasar por ``cerrar``: cada proceso vigila al motor y termina con él
+    threading.Thread(target=_terminar_con_el_motor, daemon=True).start()
 
 
 def procesos_disponibles() -> int:
@@ -51,8 +61,25 @@ def grupo_procesos(n: int) -> ProcessPoolExecutor:
     with _CANDADO:
         if _POOL is None or _N_POOL != n:
             _cerrar_sin_candado()
+            # Un hilo de numpy por proceso: sus matrices son chicas y cada hilo reserva memoria (3.4 GB entre 8 procesos)
+            os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
             _POOL, _N_POOL = ProcessPoolExecutor(max_workers=n, initializer=_iniciar_trabajador), n
         return _POOL
+
+
+def precalentar() -> None:
+    """Abre los procesos en segundo plano (al cargar un modelo): el primer «Diseñar todo» no espera su arranque."""
+    n = procesos_disponibles()
+    if n < 2 or abierto(n):
+        return
+
+    def abrir() -> None:
+        try:
+            with en_uso(n) as pool:
+                pool.submit(abs, 0).result()
+        except Exception:   # noqa: BLE001 — sin procesos: el diseño los intenta abrir y, si no puede, va en serie
+            cerrar()
+    threading.Thread(target=abrir, daemon=True).start()
 
 
 @contextmanager

@@ -6,8 +6,9 @@ import type {
   SistemaEstructural,
 } from "../types/beamDTO";
 import type { ArmadoSeccion, ConfiguracionColumnas, DisenoColumnas, EdicionColumna, ElementoAdicional, EstribosColumna, ResultadoColumna } from "../types/columnaDTO";
+import type { DatosSeccionColumna, LibreMotor, P2, ResultadoSeccionColumna, SeccionColumnaMotor } from "../types/seccionColumnaDTO";
 import type { CargaMuro, CurvaMC, MaterialesMuro, OpcionesArmadoMuro, OpcionesMuro, PierLista, ResultadoMuro, SeccionMuro, VigaPerpendicular } from "../types/muroDTO";
-import type { PlanoMuro } from "../lib/planoMuro";
+import type { DetalleTipico, PlanoMuro } from "../lib/planoMuro";
 import { amplificaAlbanileria } from "../lib/sistemaProyecto";
 import { H_MAX_VIGA_CHATA } from "../lib/sistemaViga";
 import type { ConfiguracionCimentacion, ModeloCimentacionMotor, ResultadoCimentacion, ResumenMurosDiscretizados } from "../types/cimentacionDTO";
@@ -96,7 +97,9 @@ const paramsConfig = (c: ConfigProyecto, sistemas?: Record<string, SistemaEstruc
 
 /** Fuerzas de la base: [Fx, Fy, Fz, Mx, My, Mz] (tonf, tonf·m) de cada elemento sobre la cimentación, por caso. */
 export interface CargasBase {
-  elementos: { id: string; tipo: "columna" | "placa"; etiqueta: string; cx: number; cy: number; casos: Record<string, number[]> }[];
+  elementos: { id: string; tipo: "columna" | "placa"; etiqueta: string; cx: number; cy: number; casos: Record<string, number[]>;
+    /** Placa: la reacción de cada nudo de su base; `casos` es su suma. */
+    nudos?: { x: number; y: number; casos: Record<string, number[]> }[] }[];
   /** Modo dominante con que se firmó el sismo espectral ({} si no se firmó). */
   sismo_con_signo: Record<string, number>;
 }
@@ -149,6 +152,12 @@ export const backend = {
     return json(`./demo/diseno/${ids[0]}.json`);
   },
 
+  /** Diseño completo de varios pórticos (o grupos típicos) a la vez; el que falla trae `error`. */
+  async disenarVarias(tareas: { ids: string[]; fijo?: ArmadoFijo }[], cfg: ConfigProyecto, sistemas?: Record<string, SistemaEstructural>): Promise<(PayloadDiseno | { error: string })[]> {
+    if (modoBackend() === "electron") return llamar("disenar_varias", { ...paramsConfig(cfg, sistemas), tareas: tareas.map((t) => ({ ids: t.ids, armado_fijo: t.fijo ?? null })) });
+    return Promise.all(tareas.map((t) => json<PayloadDiseno>(`./demo/diseno/${t.ids[0]}.json`)));
+  },
+
   async disenarTodo(ids: string[], cfg: ConfigProyecto, grupos: string[][] = [], sistemas?: Record<string, SistemaEstructural>): Promise<ResumenDisenoViga[]> {
     if (modoBackend() === "electron") return llamar("disenar_todo", { ...paramsConfig(cfg, sistemas), grupos, ids });
     const pls = await Promise.all(ids.map((id) => json<PayloadDiseno>(`./demo/diseno/${id}.json`)));
@@ -165,10 +174,10 @@ export const backend = {
     return modoBackend() === "electron" ? llamar("config_columnas_default") : json("./demo/config_columnas_default.json");
   },
 
-  /** Diseño completo de una columna; con `edicion` se rediseña con el armado y las grapas del usuario. */
-  async disenarColumna(id: string, cfg: ConfiguracionColumnas, edicion?: EdicionColumna, completo = true): Promise<ResultadoColumna> {
+  /** Diseño completo de una columna; con `edicion` se rediseña con el armado y las grapas del usuario. `libre`: el acero de una «P». */
+  async disenarColumna(id: string, cfg: ConfiguracionColumnas, edicion?: EdicionColumna, completo = true, libre?: LibreMotor): Promise<ResultadoColumna> {
     if (modoBackend() === "electron") {
-      return llamar("disenar_columna", { id, config_columnas: cfg, armado: edicion?.armado ?? null, adicionales: edicion?.adicionales ?? null, estribos: edicion?.estribos ?? null, completo });
+      return llamar("disenar_columna", { id, config_columnas: cfg, armado: edicion?.armado ?? null, adicionales: edicion?.adicionales ?? null, estribos: edicion?.estribos ?? null, completo, ...(libre ? { libre } : {}) });
     }
     return json(`./demo/columnas/${id}.json`);
   },
@@ -184,12 +193,13 @@ export const backend = {
     return llamar("seccion_columna", { id, config_columnas: cfg, armado: edicion?.armado ?? null, adicionales: edicion?.adicionales ?? null });
   },
 
-  /** `excluir`: columnas que no se diseñan aquí (las de confinamiento de albañilería: las diseña E.070). */
-  async disenarColumnas(cfg: ConfiguracionColumnas, ediciones: Record<string, EdicionColumna>, nivel?: string, grupo?: string, excluir: string[] = []): Promise<DisenoColumnas> {
+  /** `excluir`: columnas que no se diseñan aquí (las de confinamiento de albañilería: las diseña E.070). `libres`: el acero de las
+   *  «P», por grupo de armado (lo editado) o por columna (las propuestas). */
+  async disenarColumnas(cfg: ConfiguracionColumnas, ediciones: Record<string, EdicionColumna>, nivel?: string, grupo?: string, excluir: string[] = [], libres?: Record<string, LibreMotor>): Promise<DisenoColumnas> {
     if (modoBackend() === "electron") {
       const armados: Record<string, unknown> = {}, adicionales: Record<string, unknown> = {}, estribos: Record<string, unknown> = {};
       Object.entries(ediciones).forEach(([g, e]) => { if (e.armado) armados[g] = e.armado; if (e.adicionales) adicionales[g] = e.adicionales; if (e.estribos) estribos[g] = e.estribos; });
-      return llamar("disenar_columnas", { config_columnas: cfg, nivel: nivel ?? null, armados, adicionales, grupo: grupo ?? null, estribos, excluir });
+      return llamar("disenar_columnas", { config_columnas: cfg, nivel: nivel ?? null, armados, adicionales, grupo: grupo ?? null, estribos, excluir, ...(libres ? { libres } : {}) });
     }
     const d = await json<DisenoColumnas>("./demo/columnas/_todas.json");
     if (!nivel && !excluir.length) return d;
@@ -312,6 +322,20 @@ export const backend = {
     return llamar("exportar_dxf", { payload });
   },
 
+  // ---------------------------------------------------------------- secciones de columna dibujadas
+  /** Diagrama y superficie de interacción y cortante por capacidad de una sección dibujada, sin ETABS. */
+  async columnaLibreAnalizar(seccion: SeccionColumnaMotor, materiales: { fc: number; fy: number }, cargas: DatosSeccionColumna["cargas"], hn: number,
+                             opciones: { sistema_x: string; sistema_y: string; mpr_por_fy?: boolean; paso_estribos?: number; ejes_cruzados?: boolean }): Promise<ResultadoSeccionColumna> {
+    return llamar("columna_libre_analizar", { seccion, materiales, cargas, hn, opciones });
+  },
+  /** Contorno de la sección unida con un rectángulo (dos esquinas opuestas, cm). */
+  async columnaLibreUnir(contorno: P2[], rectangulo: [P2, P2]): Promise<{ contorno: P2[] }> {
+    return llamar("columna_libre_unir", { contorno, rectangulo });
+  },
+  async columnaLibreEnviarSap(seccion: SeccionColumnaMotor, materiales: { fc: number; fy: number }): Promise<{ seccion: string; barras: number; fallas: number; modelo: string }> {
+    return llamar("columna_libre_enviar_sap", { seccion, materiales });
+  },
+
   // ---------------------------------------------------------------- muros (placas)
   /** Sección de un pier («nivel|label») con armado automático y cargas de ejemplo. Requiere la app de escritorio. */
   /** `materiales`: con ellos el motor propone el estribo de cada zona de borde que cumple. */
@@ -319,10 +343,10 @@ export const backend = {
     return llamar("muro_seccion", { id, armado, angulo: angulo ?? null, materiales: materiales ?? null });
   },
   /** Sección dibujada en la app (paños en cm) con armado automático, sin ETABS. */
-  /** Diseño inicial con las cargas: bordes por flexocompresión, malla por corte, estribos y grapas (motor: proponer_muro). */
-  async muroProponer(seccion: SeccionMuro, materiales: MaterialesMuro, cargas: CargaMuro[], opciones: Partial<OpcionesMuro>,
+  /** Armado de partida que cumple flexocompresión con las cargas (motor: proponer_muro). */
+  async muroProponer(seccion: SeccionMuro, materiales: MaterialesMuro, cargas: CargaMuro[],
                      armado?: Partial<OpcionesArmadoMuro>): Promise<{ seccion: SeccionMuro }> {
-    return llamar("muro_proponer", { seccion, materiales, cargas, opciones, armado: armado ?? null });
+    return llamar("muro_proponer", { seccion, materiales, cargas, armado: armado ?? null });
   },
   async muroSeccionLibre(paneles: { id: string; x1: number; y1: number; x2: number; y2: number; t: number }[], armado?: Partial<OpcionesArmadoMuro>,
                          materiales?: MaterialesMuro, nombre?: string): Promise<{ seccion: SeccionMuro }> {
@@ -404,6 +428,17 @@ export const backend = {
   },
   async exportarDxfEscaleras(planos: PlanoMuro[], estilos?: EstilosCad): Promise<{ generado: boolean; mensaje: string; contenido?: string }> {
     return llamar("exportar_dxf_escaleras", { planos, estilos_cad: estilos ?? null });
+  },
+  /** Detalles típicos y especificaciones, cada uno con su plano. */
+  async detallesLista(): Promise<DetalleTipico[]> {
+    return llamar("detalles_lista");
+  },
+  /** Detalle típico en AutoCAD, como un bloque, desde el punto que se pique. */
+  async enviarAutocadDetalle(clave: string, estilos?: EstilosCad): Promise<{ generado: boolean; mensaje: string }> {
+    return llamar("enviar_autocad_detalle", { clave, estilos_cad: estilos ?? null });
+  },
+  async exportarDxfDetalle(clave: string, estilos?: EstilosCad): Promise<{ generado: boolean; mensaje: string; contenido?: string }> {
+    return llamar("exportar_dxf_detalle", { clave, estilos_cad: estilos ?? null });
   },
   async murosLista(): Promise<PierLista[]> {
     return llamar("muros_lista");

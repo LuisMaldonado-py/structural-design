@@ -155,6 +155,9 @@ def enviar_seccion(sec: SeccionMuro, mat: MaterialesMuro, nombre: str = "", m: A
             r = sd.SetPolygon(ns, f"Muro{k}", nc, "Default", len(X), X, Y, [0.0] * len(X), -1, False, "")
             if not _ok(r):
                 raise RuntimeError("SAP2000 no aceptó el polígono del muro.")
+        if getattr(sec, "diametro", 0.0):                   # columna circular dibujada (columnas/seccion_libre.py)
+            if not _ok(sd.SetSolidCircle(ns, "Circulo", nc, "Default", 0.0, 0.0, sec.diametro, -1, False)):
+                raise RuntimeError("SAP2000 no aceptó el círculo de la sección.")
         fallas = 0
         for b in sec.barras:
             if not _ok(sd.SetReinfSingle(ns, f"B{b.id}", -b.y, b.x, b.d, na)):

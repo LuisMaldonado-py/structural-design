@@ -123,7 +123,7 @@ export function ModalSueloCimentacion() {
         <fieldset className="space-y-1.5">
           <legend className="mb-1 font-semibold">Concreto y refuerzo</legend>
           <Campo etiqueta="f'c">{entrada(c.fc, (v) => set({ fc: v }), 210)}<span>kgf/cm²</span></Campo>
-          <Campo etiqueta="Recubrimiento" ayuda="Concreto vaciado contra el suelo: 7.5 cm (E.060 7.7.1)">{entrada(c.recubrimiento, (v) => set({ recubrimiento: v }), 7.5)}<span>cm</span></Campo>
+          <Campo etiqueta="Recubrimiento" ayuda="Concreto vaciado contra el suelo: mínimo 7 cm (E.060 7.7.1)">{entrada(c.recubrimiento, (v) => set({ recubrimiento: v }), 7.5)}<span>cm</span></Campo>
           <Campo etiqueta="Peralte mínimo">{entrada(c.h_min, (v) => set({ h_min: v }), 0.5)}<span>m</span></Campo>
           <Campo etiqueta="Separación mínima entre zapatas" ayuda="Proponer: más cerca, una combinada">{entrada(c.sep_min_zapatas ?? 0.3, (v) => set({ sep_min_zapatas: Math.max(0, v) }), 0.3)}<span>m</span></Campo>
           <Campo etiqueta="Diámetros de la parrilla">
@@ -138,9 +138,9 @@ export function ModalSueloCimentacion() {
               </label>
             ))}
           </Campo>
-          <label className="flex items-center gap-1.5" title="Vigas de cimentación: As mín ≥ 14·b·d/fy además de 0.7·√f'c·b·d/fy (E.060 10.5.2). Zapatas: vc del punzonamiento × λs = √(2/(1 + 0.004·d)) (ACI 318-19 22.6.5.2).">
+          <label className="flex items-center gap-1.5" title="Vigas de cimentación: As mín ≥ 14·b·d/fy además de 0.7·√f'c·b·d/fy (E.060 10.5.2).">
             <input type="checkbox" className="sb-check" checked={c.criterios_aci !== false} onChange={(e) => set({ criterios_aci: e.target.checked })} />
-            Criterios ACI 318: 14·b·d/fy en vigas y λs en punzonamiento
+            Criterios ACI 318: 14·b·d/fy en vigas
           </label>
         </fieldset>
       </div>

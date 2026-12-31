@@ -280,13 +280,21 @@ def resumen_portico(dto: EntradaViga, config: ConfiguracionArmado) -> Dict[str, 
     Vive aquí, y no en el servidor IPC, para que los procesos de trabajo la importen sin cargar todo el servidor.
     """
     try:
-        pl = disenar_viga_continua(dto, config=config, incluir_detallado=False)
-        rv = pl["resumen_diseno"]["resumen_verificaciones"]
-        return {"aprobado": pl["resumen_diseno"]["aprobado"], "fallan": rv["fallan"], "total": rv["total"],
-                "advertencias": len(pl["resumen_diseno"]["advertencias"]),
-                "corridas": {c: pl["resumen_diseno"]["corridas"][c]["texto"] for c in ("sup", "inf")}}
+        # Solo el diseño: la fila no usa las curvas ni la geometría que se exportan para dibujar
+        r = VigaContinua(_resolver_entrada(dto, config)).disenar()
+        rv = r["resumen_verificaciones"]
+        return {"aprobado": r["aprobado"], "fallan": rv["fallan"], "total": rv["total"], "advertencias": len(r["advertencias"]),
+                "corridas": {c: r["corridas"][c]["texto"] for c in ("sup", "inf")}}
     except Exception as exc:   # noqa: BLE001 — un pórtico con datos malos no detiene el resto
         return {"aprobado": False, "error": str(exc)}
+
+
+def disenar_portico(dto: EntradaViga, config: ConfiguracionArmado, armado_fijo: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Payload completo de un pórtico en un proceso de trabajo, o {"error": causa}."""
+    try:
+        return disenar_viga_continua(dto, config=config, armado_fijo=armado_fijo)
+    except Exception as exc:   # noqa: BLE001 — un pórtico con datos malos no detiene el resto
+        return {"error": str(exc)}
 
 
 def resumen_porticos(tareas: List[Tuple[EntradaViga, ConfiguracionArmado]]) -> List[Dict[str, Any]]:

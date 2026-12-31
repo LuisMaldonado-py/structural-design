@@ -15,8 +15,12 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, TypedDict
 
+import pythoncom
+import win32com.client
+
 from .autocad_engine import (H_TXT_ACERO, H_TXT_GEN, H_TXT_TITULO, LAY_ACERO, LAY_ACHURADO, LAY_CONCRETO, LAY_COTAS, LAY_EJE, LAY_ESTRIBOS,
-                             LAY_TERRENO, LAY_TEXTO_COTA, LAY_TEXTO_GEN, LAY_TITULOS, GeneradorPlanoAutoCAD)
+                             LAY_TERRENO, LAY_TEXTO_COTA, LAY_TEXTO_GEN, LAY_TITULOS, GeneradorPlanoAutoCAD,
+                             set_prop_seguro)
 from .cuadro import Celda, agrupar_pisos, dibujar_cuadro
 from .dxf_documento import DocumentoDXF
 
@@ -41,11 +45,13 @@ class TextoPlano(TypedDict):
     capa: str
     texto: str
     p: List[float]
-    altura: Literal["titulo", "subtitulo", "texto", "acero"]
+    altura: Literal["titulo", "subtitulo", "texto", "acero", "exponente"]
     alinear: Literal["centro", "izq", "der"]
     giro: float
     subrayado: bool          # %%U: títulos de vigas y «SECCIÓN-A»
     encabezado: bool         # título y f'c de la placa: en el cuadro los dan la fila NIVEL y la columna f'c
+    fuente: Literal["arial"]  # membrete de la lámina (opcional): en Arial, con mayúsculas de altura ``h`` m
+    h: float
 
 
 class CotaPlano(TypedDict):
@@ -85,16 +91,25 @@ class PlanoMuro(TypedDict):
 
 
 # Capas lógicas del plano (claves del diálogo) → capas del motor; alturas lógicas → alturas normalizadas
+LAY_NO_IMPRIME = "Defpoints"      # AutoCAD nunca imprime esta capa: el borde de la hoja
 CAPAS_PLANO: Dict[str, str] = {"concreto": LAY_CONCRETO, "acero": LAY_ACERO, "cotas": LAY_COTAS, "texto_cotas": LAY_TEXTO_COTA,
                                "rotulos": LAY_TEXTO_GEN, "titulos": LAY_TITULOS, "achurado": LAY_ACHURADO,
                                "terreno": LAY_TERRENO, "estribos": LAY_ESTRIBOS, "eje": LAY_EJE,
+                               "borde_hoja": LAY_NO_IMPRIME,
                                **{k: v for k, v in GeneradorPlanoAutoCAD.CLAVES_CAPA.items() if k not in ("texto_cotas",)}}
-ALTURAS_PLANO: Dict[str, float] = {"titulo": H_TXT_TITULO, "texto": H_TXT_GEN, "acero": H_TXT_ACERO}
+ALTURAS_PLANO: Dict[str, float] = {"titulo": H_TXT_TITULO, "texto": H_TXT_GEN, "acero": H_TXT_ACERO, "exponente": H_TXT_GEN * 0.55}
 H_SUBTITULO = H_TXT_GEN * 1.4     # «SECCIÓN-A» de los cortes de vigas (autocad_continuo_engine.dibujar_secciones)
 ESCALA_EJE = 0.40                 # DASHED del eje de la viga (dibujar_eje_viga)
 ESCALA_SEGMENTADO = 0.15          # HIDDEN de los límites de los elementos de borde (como el concreto oculto de vigas)
+PLOTTER, ESTILO_PLOTEO = "DWG To PDF.pc3", "monochrome.ctb"
+ESTILO_ARIAL = "ARIAL"            # estilo de texto del membrete
 R_BARRA_MIN = 0.006               # m, radio mínimo de una barra dibujada
 ACI_COLOR: Dict[str, int] = {"rojo": 1, "azul": 5, "verde": 3, "magenta": 6}   # = COLORES_PLANO de lib/planoMuro.ts
+
+
+def papel_sin_margen(hoja: Tuple[float, float]) -> str:
+    """Nombre del papel ISO A1 a sangre (sin márgenes de impresora) en «DWG To PDF.pc3»."""
+    return f"ISO_full_bleed_A1_({hoja[0]:.2f}_x_{hoja[1]:.2f}_MM)"
 
 
 class GeneradorPlanoMurosAutoCAD(GeneradorPlanoAutoCAD):
@@ -142,8 +157,10 @@ class GeneradorPlanoMurosAutoCAD(GeneradorPlanoAutoCAD):
 
     def _primitivas_en(self, plano: PlanoMuro, dx: float, dy: float, e: float) -> None:
         for a in plano.get("achurados") or []:
+            self._color(a)  # type: ignore[arg-type]
             self.achurado_patron([[(dx + float(x), dy + float(y)) for x, y in c] for c in a["contornos"]], str(a["patron"]),
                                  float(a["escala"]), float(a.get("angulo") or 0.0), self._capa(str(a.get("capa") or "achurado")))
+        self.color_forzado = None
         for t in plano["trazos"]:
             self._color(t)  # type: ignore[arg-type]
             capa = self._capa(t["capa"])
@@ -160,6 +177,9 @@ class GeneradorPlanoMurosAutoCAD(GeneradorPlanoAutoCAD):
         for tx in plano["textos"]:
             self._color(tx)  # type: ignore[arg-type]
             alinear = {"centro": "center", "izq": "left", "der": "right"}[tx["alinear"]]
+            if tx.get("fuente") == "arial":
+                self.texto_arial(tx["texto"], dx + float(tx["p"][0]), dy + float(tx["p"][1]), self._capa(tx["capa"]), float(tx["h"]) * e, alinear)
+                continue
             h = (H_SUBTITULO if tx["altura"] == "subtitulo" else self.alturas.get(ALTURAS_PLANO[tx["altura"]], ALTURAS_PLANO[tx["altura"]])) * e
             texto = f"%%U{tx['texto']}" if tx.get("subrayado") else tx["texto"]
             self.draw_text_compact(texto, dx + float(tx["p"][0]), dy + float(tx["p"][1]), self._capa(tx["capa"]),
@@ -177,6 +197,52 @@ class GeneradorPlanoMurosAutoCAD(GeneradorPlanoAutoCAD):
                 self.cota_vertical_cad(dy + a, dy + b, dx + pos, x_obj=dx + ref, texto_override=c["texto"], text_right=True)
             else:
                 self.cota_lineal_cad(dx + a, dy + ref, dx + b, dy + ref, dy + pos, texto_override=c["texto"], text_below=not c.get("arriba"))
+
+    def estilo_arial(self) -> str:
+        """Nombre del estilo de texto Arial (membrete), creado en el dibujo si no está."""
+        try:
+            self.doc.TextStyles.Item(ESTILO_ARIAL)
+        except Exception:                                    # como COM: Item falla si no existe
+            set_prop_seguro(self.doc.TextStyles.Add(ESTILO_ARIAL), "fontFile", "arial.ttf")
+        return ESTILO_ARIAL
+
+    def texto_arial(self, texto: str, x: float, y: float, capa: str, h: float, alinear: str) -> None:
+        romans, self.estilo_texto = self.estilo_texto, self.estilo_arial()
+        try:
+            self.draw_text_compact(texto, x, y, capa, h_text=h, align=alinear)
+        finally:
+            self.estilo_texto = romans
+
+    def configurar_ploteo(self, nombre: str, x: float, y: float, hoja: Tuple[float, float], mm: float) -> str:
+        """Deja lista para imprimir la hoja de ``hoja`` mm con su esquina superior izquierda en (x, y), a ``mm`` m de dibujo por
+        mm: una configuración de página con su nombre, que además queda como la actual del espacio modelo (Ctrl+P la trae
+        puesta). Conserva el estilo de impresión que ya use el dibujo. Devuelve el nombre de la configuración."""
+        doc = self.doc
+        modelo = doc.ModelSpace.Layout
+        configs = doc.PlotConfigurations
+        usados = {configs.Item(i).Name for i in range(configs.Count)}
+        libre, n = nombre, 2
+        while libre in usados:
+            libre, n = f"{nombre} ({n})", n + 1
+        estilo = str(modelo.StyleSheet or "") or ESTILO_PLOTEO
+        c = configs.Add(libre, True)
+        c.ConfigName = PLOTTER
+        c.RefreshPlotDeviceInfo()
+        c.CanonicalMediaName = papel_sin_margen(hoja)
+        c.PaperUnits = 1                                     # mm
+        c.PlotRotation = 0
+        tx, ty = (float(v) for v in tuple(doc.GetVariable("TARGET"))[:2])       # la ventana va en coordenadas de la vista
+        esquina = lambda a, b: win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [a - tx, b - ty])  # noqa: E731
+        c.SetWindowToPlot(esquina(x, y - hoja[1] * mm), esquina(x + hoja[0] * mm, y))
+        c.PlotType = 4                                       # ventana
+        c.UseStandardScale = False
+        c.SetCustomScale(1.0, mm)
+        c.CenterPlot = True
+        c.StyleSheet = estilo
+        c.PlotWithPlotStyles = True
+        c.PlotWithLineweights = True
+        modelo.CopyFrom(c)
+        return libre
 
     def celda(self, plano: PlanoMuro) -> Celda:
         """La placa como celda del cuadro: su plano sin encabezado, centrado por su cuerpo."""

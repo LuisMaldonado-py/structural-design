@@ -190,7 +190,7 @@ export function AlbanileriaView() {
           {st.pestana === "confinamiento" && <div>{titulo(`Columnas de confinamiento y vigas soleras en ${d} · ${muro.nivel}`)}<TablaConfinamientoAlb res={r} nivel={muro.nivel} direccion={d} activo={muro.id} alElegir={elegir} alClasificar={clasificar} /></div>}
           {st.pestana === "densidad" && (
             // Tres columnas a lo ancho: densidad, resistencia al corte y los tipos de columnas y soleras (uno bajo el otro)
-            <div className="flex flex-wrap items-start gap-x-8 gap-y-3 px-2 pb-3 pt-2">
+            <div className="flex flex-wrap items-start gap-x-8 gap-y-3 px-3 pb-3 pt-2 [&>*]:min-w-fit [&>*]:flex-1">
               <TablaDensidadAlb res={r} direccion={d} />
               <TablaResistenciaAlb res={r} direccion={d} titulo={`Resistencia al corte del edificio en ${d}`} />
               <TablaTiposAlb res={r} direccion={d} apiladas />

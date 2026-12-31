@@ -143,10 +143,14 @@ class ModeloLosa:
                 fin = float(s1[ultima[vi]] + largo[ultima[vi]]) - v.rigido_b          # donde empieza el brazo rígido de b
                 ra, rb = round(min(L, max(0.0, v.rigido_a - a)), 9), round(min(L, max(0.0, a + L - fin)), 9)
                 art = (rot_a.get(vi) == q, rot_b.get(vi) == q)
-                EI, GAs = fI * v.EI, v.GAs
+                EI0, GAs, GJ = v.EI, v.GAs, v.GJ
+                if v.rigideces:                                  # cartela: la sección del centro del tramo
+                    ss, *props = zip(*v.rigideces)
+                    EI0, GAs, GJ = (float(np.interp(a + L / 2, ss, y)) for y in props)
+                EI = fI * EI0
                 if ra + rb >= L - TOL and not any(art):          # tramo entero dentro del brazo: rígido a flexión y corte
                     EI, GAs, ra, rb = EI * RIGIDO, GAs * RIGIDO, 0.0, 0.0
-                K, fq = _barra(L, dx / L, dy / L, EI, GAs, fJ * v.GJ, art, ra, rb)
+                K, fq = _barra(L, dx / L, dy / L, EI, GAs, fJ * GJ, art, ra, rb)
                 if self.barra_unida[q]:          # entre dos nudos unidos como cuerpo rígido no se deforma
                     K = np.zeros((6, 6))
                 self._k_barra.append(K)
@@ -255,6 +259,19 @@ class ModeloLosa:
                 self._tabique(f, c)
         return f
 
+    def cargas_por_pano(self, caso: str, unidad: Sequence[int], lineales: Sequence[Tuple[CargaLineal, int]] = ()) -> np.ndarray:
+        """(GDL, unidades): fuerzas nodales del caso separadas por paño de carga (``unidad``: el de cada paño). ``lineales``:
+        tabiques con el paño de carga que los lleva."""
+        m, u = self.m, np.asarray(unidad)
+        F = np.zeros((self.nd, int(u.max()) + 1), order="F")
+        q = np.array([p.q.get(caso, 0.0) for p in self.panos])[m.pano_elem]
+        area = (m.caja[:, 2] - m.caja[:, 0]) * (m.caja[:, 3] - m.caja[:, 1])
+        np.add.at(F, (3 * m.elems.ravel(), np.repeat(u[m.pano_elem], 4)), np.repeat(-q * area / 4, 4))
+        for c, k in lineales:
+            if c.caso == caso and c.w:
+                self._tabique(F[:, k], c)
+        return F
+
     def _tabique(self, f: np.ndarray, c: CargaLineal) -> None:
         """Tabique como en ETABS: una barra sin rigidez partida en los nudos de la malla que tiene encima; cada tramo pasa a
         sus nudos su fuerza de empotramiento (wL/2 y wL²/12). Lo que queda fuera de la losa va al nudo más cercano; un
@@ -299,7 +316,7 @@ class ModeloLosa:
 
     # Solución --------------------------------------------------------------------------------------------------------
     def resolver(self, f: np.ndarray) -> np.ndarray:
-        """Desplazamientos de todos los GDL (los colgantes, de sus bordes)."""
+        """Desplazamientos de todos los GDL (los colgantes, de sus bordes). ``f``: una carga o varias, por columnas."""
         T = self.T
         u = self._lu.solve(f if T is None else T.T @ f)
         if T is not None:

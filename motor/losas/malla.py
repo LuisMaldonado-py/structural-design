@@ -77,6 +77,8 @@ class VigaFEM:
     rigido_a: float = 0.0           # m: brazo rígido en a y en b (zona rígida de ETABS; con rótula, todo el brazo)
     rigido_b: float = 0.0
     cargas: List[Tuple[str, float, float, float, float]] = field(default_factory=list)   # parciales: (caso, desde, hasta, w desde, w hasta), m desde a; desde = hasta: puntual
+    # Peralte variable (cartela): (s desde a, EI, GAs, GJ) por punto; cada tramo de la malla toma los de su centro
+    rigideces: List[Tuple[float, float, float, float]] = field(default_factory=list)
 
 
 @dataclass

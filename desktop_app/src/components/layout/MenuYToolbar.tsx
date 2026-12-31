@@ -10,6 +10,9 @@ import { abrirProyecto, confirmarDescartar, guardarProyecto } from "../../lib/pr
 import { lapizRehacible, useBeamStore, VISIBLE_INICIAL } from "../../store/useBeamStore";
 import { cuantosFiltros, esPestanaDiseno, PanelFiltro, useTipoVistaActiva } from "../ui/PanelFiltro";
 import { abrirMemoriaColumna, useColumnStore } from "../../store/useColumnStore";
+import { useSeccionColumnaStore } from "../../store/useSeccionColumnaStore";
+import { esDelModelo } from "../../lib/seccionColumna";
+import { abrirSeccionColumnaArchivo, abrirSeccionColumnaNueva, cargarSeccionesColumnaEjemplo } from "../../lib/archivoSeccionColumna";
 import { useMuroStore } from "../../store/useMuroStore";
 import { useCimentacionStore, resultadoVigente } from "../../store/useCimentacionStore";
 import { columnasBase } from "../../lib/cimentacion";
@@ -113,8 +116,8 @@ interface AccionBarra { titulo: string; accion?: () => void; deshabilitado?: boo
  *  Es la misma condición en la barra y en el menú Diseño. */
 function useCalculando(): boolean {
   const b = useBeamStore((q) => q.ocupado), c = useColumnStore((q) => q.ocupado);
-  const l = useLosaStore((q) => q.calculando !== null), a = useAlbanileriaStore((q) => q.calculando);
-  return b || c || l || a;
+  const l = useLosaStore((q) => q.calculando !== null), a = useAlbanileriaStore((q) => q.calculando), d = useSeccionColumnaStore((q) => q.ocupado);
+  return b || c || l || a || d;
 }
 
 /** Diagramas de pórticos (M33, V22, M22, V33, P): no aplican en una pestaña de diseño, en losas ni en cimentación. Es la
@@ -145,6 +148,8 @@ function estadoHistorial(s: ReturnType<typeof useBeamStore.getState>, cs: Return
     return { puedeDeshacer: !!id && !!m.historial[id]?.length, puedeRehacer: !!id && !!f?.pila.length && m.secciones[id] === f.tras };
   }
   if (s.modoDiseno === "columnas") {
+    const d = useSeccionColumnaStore.getState(), hd = d.activa ? d.historial[d.activa] : undefined;
+    if (d.activa && !esDelModelo(d.activa) && s.columnaAbierta) return { puedeDeshacer: !!hd?.pasado.length, puedeRehacer: !!hd?.futuro.length };
     const g = cs.columnaActiva ? cs.disenos[cs.columnaActiva]?.grupo_armado : undefined;
     const h = g ? cs.historial[g] : undefined;
     return { puedeDeshacer: !!h?.pasado.length, puedeRehacer: !!h?.futuro.length };
@@ -158,13 +163,13 @@ function estadoHistorial(s: ReturnType<typeof useBeamStore.getState>, cs: Return
 /** Deshacer / rehacer del diseño activo (vigas, columnas o placas): lo usan el menú, la barra y Ctrl+Z / Ctrl+Y. */
 export function deshacerActivo(): void {
   const s = useBeamStore.getState();
-  if (s.modoDiseno === "columnas") void useColumnStore.getState().deshacer();
+  if (s.modoDiseno === "columnas") { const d = useSeccionColumnaStore.getState(); if (d.activa && s.columnaAbierta) d.deshacer(); else void useColumnStore.getState().deshacer(); }
   else if (s.modoDiseno === "placas") useMuroStore.getState().deshacer();
   else if (s.modoDiseno === "vigas") s.deshacer();
 }
 export function rehacerActivo(): void {
   const s = useBeamStore.getState();
-  if (s.modoDiseno === "columnas") void useColumnStore.getState().rehacer();
+  if (s.modoDiseno === "columnas") { const d = useSeccionColumnaStore.getState(); if (d.activa && s.columnaAbierta) d.rehacer(); else void useColumnStore.getState().rehacer(); }
   else if (s.modoDiseno === "placas") useMuroStore.getState().rehacer();
   else if (s.modoDiseno === "vigas") s.rehacer();
 }
@@ -179,6 +184,7 @@ export function MenuBar() {
   // dxf (dwg), pdf e ifc viven solo en la barra: no se repiten en Archivo ni en Diseño
   const losas = s.modoDiseno === "losas", alb = s.modoDiseno === "albanileria", esc = s.modoDiseno === "escaleras";
   useMuroStore((m) => m.historial); useMuroStore((m) => m.futuro); useMuroStore((m) => m.secciones);   // para Deshacer / Rehacer de placas
+  useSeccionColumnaStore((d) => d.historial); useSeccionColumnaStore((d) => d.activa);   // y de las secciones de columna dibujadas
   const historial = estadoHistorial(s, cs);
   const tipoActiva = useTipoVistaActiva(), diagramasNo = sinDiagramas(s);   // como en la barra
   const archivo: ItemMenu[] = [
@@ -235,6 +241,10 @@ export function MenuBar() {
     { etiqueta: "Diseñar columnas del nivel", accion: () => void disenarColumnas(s.nivel), deshabilitado: !s.edificio || calculando },
     { etiqueta: "Diseñar todo", accion: () => void disenarColumnas(), deshabilitado: !s.edificio || calculando },
     { etiqueta: "Cuadro de columnas…", accion: () => s.abrirModal("cuadro_columnas"), deshabilitado: !s.edificio },
+    { tipo: "separador" },
+    { etiqueta: "Dibujar sección de columna…", accion: abrirSeccionColumnaNueva },
+    { etiqueta: "Abrir sección de columna…", accion: () => void abrirSeccionColumnaArchivo() },
+    { etiqueta: "Secciones de columna de ejemplo", accion: () => void cargarSeccionesColumnaEjemplo() },
   ] : s.modoDiseno === "cimentacion" ? [
     { etiqueta: "Parámetros de diseño…", accion: () => s.abrirModal("suelo_cimentacion") },
     { etiqueta: "Secciones de cimentación…", accion: () => s.abrirModal("secciones_cimentacion") },
@@ -324,6 +334,7 @@ export function Toolbar() {
   const col = s.modoDiseno === "columnas", vigas = s.modoDiseno === "vigas";
   // Deshacer/rehacer, dxf y pdf actúan sobre lo que se está diseñando
   useMuroStore((m) => m.historial); useMuroStore((m) => m.futuro); useMuroStore((m) => m.secciones);   // para Deshacer / Rehacer de placas
+  useSeccionColumnaStore((d) => d.historial); useSeccionColumnaStore((d) => d.activa);   // y de las secciones de columna dibujadas
   const historial = estadoHistorial(s, cs);
   // Con la pestaña de un diseñador al frente, los controles de las vistas del modelo quedan en gris
   const enDiseno = esPestanaDiseno(s.pestanaIzq);
@@ -341,8 +352,10 @@ export function Toolbar() {
   const hayAlbanileria = useAlbanileriaStore((c) => !!albanileriaVigente(c));
   const esc = s.modoDiseno === "escaleras";
   const hayEscaleras = useEscaleraStore((c) => !!escalerasVigentes(c));
-  const hayDiseno = col ? !!cs.columnaActiva && !!cs.disenos[cs.columnaActiva] : placas ? hayPlaca : cim ? hayCimentacion : losas ? hayLosas : alb ? hayAlbanileria : esc ? hayEscaleras : vigas && !!id && !!s.disenos[id];
-  const listo = hayDiseno && !(col && cs.columnaActiva && cs.pendiente[cs.columnaActiva]);   // sin resultados viejos en planos ni memoria
+  // Una sección dibujada tiene memoria, pero no plano (la de una columna del modelo, los dos)
+  const dib = useSeccionColumnaStore((d) => (col && s.columnaAbierta ? d.activa : null)), hayDib = useSeccionColumnaStore((d) => !!d.activa && !!d.resultados[d.activa] && !d.pendiente[d.activa]);
+  const hayDiseno = dib ? hayDib : col ? !!cs.columnaActiva && !!cs.disenos[cs.columnaActiva] : placas ? hayPlaca : cim ? hayCimentacion : losas ? hayLosas : alb ? hayAlbanileria : esc ? hayEscaleras : vigas && !!id && !!s.disenos[id];
+  const listo = hayDiseno && !(col && !dib && cs.columnaActiva && cs.pendiente[cs.columnaActiva]);   // sin resultados viejos en planos ni memoria
   const calculando = useCalculando();
   const diagramasNo = sinDiagramas(s);
   const bloque = bloqueDiseno(s, col, vigas, cim, losas, alb, esc, calculando);
@@ -397,9 +410,10 @@ export function Toolbar() {
       <BotonHerramienta titulo={bloque.disenar.titulo} onClick={bloque.disenar.accion} deshabilitado={!bloque.disenar.accion || bloque.disenar.deshabilitado}><IcoDisenar size={13} /></BotonHerramienta>
       <BotonHerramienta titulo={bloque.cuadro.titulo} onClick={bloque.cuadro.accion} deshabilitado={!bloque.cuadro.accion || bloque.cuadro.deshabilitado}>{vigas ? <IcoTablaDiseno size={13} /> : <IcoCuadro size={13} />}</BotonHerramienta>
       <Separador />
-      <BotonHerramienta titulo="Plano en AutoCAD" onClick={() => s.abrirModal("dxf")} deshabilitado={!listo}>dwg</BotonHerramienta>
+      {/* Siempre disponible: sin un plano del elemento, la ventana abre en los detalles típicos */}
+      <BotonHerramienta titulo="Plano en AutoCAD" onClick={() => s.abrirModal(listo && (!dib || esDelModelo(dib)) ? "dxf" : "dxf_detalles")}>dwg</BotonHerramienta>
       <BotonHerramienta titulo="Memoria de cálculo"
-                        onClick={() => (placas ? s.abrirModal("memoria_muro") : col ? void abrirMemoriaColumna() : cim ? abrirMemoriaZapata() : losas ? abrirMemoriaLosa() : alb ? void import("../modals/ModalMemoriaAlbanileria").then((m) => { m.abrirMemoriaMuroAlb(useAlbanileriaStore.getState().muroActivo); s.abrirModal("memoria_albanileria"); }) : esc ? s.abrirModal("memoria_escalera") : s.abrirModal("memoria"))} deshabilitado={placas ? !hayMuro : !listo}>pdf</BotonHerramienta>
+                        onClick={() => (placas ? s.abrirModal("memoria_muro") : dib ? s.abrirModal("memoria_seccion_columna") : col ? void abrirMemoriaColumna() : cim ? abrirMemoriaZapata() : losas ? abrirMemoriaLosa() : alb ? void import("../modals/ModalMemoriaAlbanileria").then((m) => { m.abrirMemoriaMuroAlb(useAlbanileriaStore.getState().muroActivo); s.abrirModal("memoria_albanileria"); }) : esc ? s.abrirModal("memoria_escalera") : s.abrirModal("memoria"))} deshabilitado={placas ? !hayMuro : !listo}>pdf</BotonHerramienta>
       <BotonHerramienta titulo="Exportar a IFC" onClick={() => void exportarIFC()}>ifc</BotonHerramienta>
     </div>
   );

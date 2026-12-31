@@ -9,7 +9,7 @@ import { Tex } from "./piezasMemoria";
 import { InfoTip, Seccion, VentanaModal } from "./VentanaModal";
 
 const SISTEMAS: { valor: SistemaEstructural; texto: string }[] = [
-  { valor: "porticos", texto: "Pórticos" },
+  { valor: "porticos", texto: "Pórticos o dual tipo II" },
   { valor: "muros", texto: "Muros o dual tipo I" },
   ...(FUNCIONES.albanileria ? [{ valor: "albanileria" as const, texto: "Albañilería confinada" }] : []),
 ];
@@ -199,12 +199,12 @@ export function ModalArmadoConfig() {
                 <option value="automatico_exacto">Automático: al centroide del acero</option>
               </select>
             </Fila>
-            <div className="ml-[78px] flex items-center gap-2 text-[11px]">
-              <span className="w-[104px]">Una capa: d = h −</span><Num valor={a.d_practico_1capa} ancho={52} paso={0.5} deshabilitado={a.metodo_peralte_d !== "practico"} onCambio={(v) => setA({ d_practico_1capa: v })} />
+            <div className="ml-[78px] flex items-center gap-1.5 text-[11px]">
+              <span className="w-[92px] whitespace-nowrap text-right">Una capa: d = h −</span><Num valor={a.d_practico_1capa} ancho={52} paso={0.5} deshabilitado={a.metodo_peralte_d !== "practico"} onCambio={(v) => setA({ d_practico_1capa: v })} />
               <span className="text-[var(--sb-text-dim)]">cm</span>
             </div>
-            <div className="ml-[78px] mt-1.5 flex items-center gap-2 text-[11px]">
-              <span className="w-[104px]">Dos capas: d = h −</span><Num valor={a.d_practico_2capas} ancho={52} paso={0.5} deshabilitado={a.metodo_peralte_d !== "practico"} onCambio={(v) => setA({ d_practico_2capas: v })} />
+            <div className="ml-[78px] mt-1.5 flex items-center gap-1.5 text-[11px]">
+              <span className="w-[92px] whitespace-nowrap text-right">Dos capas: d = h −</span><Num valor={a.d_practico_2capas} ancho={52} paso={0.5} deshabilitado={a.metodo_peralte_d !== "practico"} onCambio={(v) => setA({ d_practico_2capas: v })} />
               <span className="text-[var(--sb-text-dim)]">cm</span>
             </div>
           </Seccion>

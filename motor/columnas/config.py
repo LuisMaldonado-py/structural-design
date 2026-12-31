@@ -44,6 +44,7 @@ class TipoSeccion(str, Enum):
     T = "T"
     L = "L"
     CIRCULAR = "C"
+    DIBUJADA = "P"              # contorno cualquiera (seccion_libre.SeccionLibre)
 
 
 class CriterioDC(str, Enum):

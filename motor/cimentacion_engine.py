@@ -19,10 +19,10 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from .cimentacion.armado import D_ESTRIBO_VC, TABLA_ACEROS, as_flexion, barras_por_capa, barras_viga, db_cm, ld_compresion, ld_gancho
-from .cimentacion.cargas import CargaElemento, cargas_base, combinar, extremo_viga, nivel_base, placas_sin_fuerzas
+from .cimentacion.cargas import CargaElemento, cargas_base, combinar, extremo_viga, nivel_base, placas_sin_fuerzas, unir_contiguos
 from .cimentacion.combinaciones import Combo, combinaciones
 from .cimentacion.fem import ErrorVolteo, ModeloFEM, analizar_componente
-from .cimentacion.malla import ComponenteFEM, RegionFEM, VigaFEM, ZapataFEM, mallar
+from .cimentacion.malla import ComponenteFEM, RegionFEM, VigaFEM, ZapataFEM, _apoya, mallar
 from .cimentacion.suelo import GAMMA_CONCRETO, ks_morrison, ks_tonf_m3, qadm_tonf_m2
 from .cimentacion.verificacion import (FACTOR_SISMO_QADM, PHI_V, CortesFEM, ParamsDiseno, disenar_zapata, factor_qadm_sismo,
                                        peralte_efectivo, resumen_zapata)
@@ -52,7 +52,7 @@ class Contexto:
     @property
     def params(self) -> ParamsDiseno:
         c = self.cfg
-        return ParamsDiseno(c.fc, c.fy, c.recubrimiento / 100, tuple(c.diametros), c.paso_s, c.contacto_min_sismo, c.criterios_aci)
+        return ParamsDiseno(c.fc, c.fy, c.recubrimiento / 100, tuple(c.diametros), c.paso_s, c.contacto_min_sismo)
 
     def qadm(self, z: Optional[ZapataDTO] = None) -> float:
         """kgf/cm²."""
@@ -90,7 +90,7 @@ def redondear(v: float, paso: float) -> float:
 
 def contexto(ed: EdificioDTO, cfg: ConfiguracionCimentacion, huellas: Optional[Dict[str, Any]] = None,
              diam_llegada: Optional[Dict[str, str]] = None) -> Contexto:
-    cargas = cargas_base(ed, {k: [tuple(p) for p in v] for k, v in (huellas or {}).items()})
+    cargas = unir_contiguos(cargas_base(ed, {k: [tuple(p) for p in v] for k, v in (huellas or {}).items()}))
     casos = {k for c in cargas.values() for k in c.casos}
     return Contexto(ed, cfg, cargas, combinaciones(casos or {"CM", "CV"}), dict(diam_llegada or {}))
 
@@ -190,6 +190,10 @@ def _analizar_componente(ctx: Contexto, comp: ComponenteFEM, dto: Dict[str, Zapa
     res_v: Dict[str, Any] = {}
     w_regiones: Dict[str, float] = {}
     avisos: List[str] = []
+    for r in comp.regiones:
+        en = [z.id for z in comp.zapatas if _apoya(r, z.caja)]
+        if len(en) > 1:
+            avisos.append(f"{getattr(ctx.cargas.get(r.id), 'etiqueta', r.id) or r.id} apoya en {' y '.join(en)}: únalas en una combinada")
     m = ModeloFEM(comp)
     cargas = {k: m.cargas_caso(k) for k in {k for c in ctx.combos for k in c.factores}}
     sols: Dict[str, Any] = {}
@@ -215,7 +219,7 @@ def _analizar_componente(ctx: Contexto, comp: ComponenteFEM, dto: Dict[str, Zapa
         res_z[z.id]["ultimas"] = {"descartadas": descartadas, "contacto_min": round(k_u[0], 4), "combo": k_u[1]}
         if descartadas:
             avisos.append(f"{z.id}: pierde todo el contacto con {', '.join(descartadas)}; esas combinaciones no entran al diseño del concreto")
-        anc = _anclaje_columnas(ctx, regs, z.h)
+        anc = _anclaje_columnas(ctx, [region(m) for r in regs for m in getattr(ctx.cargas.get(r.id), "miembros", [])] + regs, z.h)
         if anc:
             res_z[z.id]["anclaje_columna"] = anc
             for rid, a in anc.items():
@@ -247,9 +251,10 @@ def _lindero_sin_viga(ctx: Contexto, zd: Any, ids: List[str], modelo: ModeloCime
     """Un solo elemento con una cara al ras (2 cm) del borde de la zapata y sin viga de conexión que llegue a él."""
     if len(ids) != 1 or ids[0] not in ctx.cargas:
         return False
-    if any(ids[0] in (v.colA, v.colB) for v in modelo.vigas):
+    c = ctx.cargas[ids[0]]
+    if any(m in (v.colA, v.colB) for v in modelo.vigas for m in [c.id] + [m.id for m in c.miembros]):
         return False
-    k = ctx.cargas[ids[0]].caja()
+    k = c.caja()
     return any(abs(a - b) < 0.02 for a, b in ((zd.x0, k[0]), (zd.x1, k[2]), (zd.y0, k[1]), (zd.y1, k[3])))
 
 
@@ -680,15 +685,23 @@ def cimentacion_exportar_safe(ed: EdificioDTO, p: Dict[str, Any], sm: Any = None
     try:
         modo = str(p.get("modo") or "completo")
         ctx.sismo_con_signo = dict((ed.info or {}).get("sismo_con_signo") or {})
-        return limpiar(exportar(ctx, modelo, sm or conectar_safe(modo), modo))
+        r = exportar(ctx, modelo, sm or conectar_safe(modo), modo)
+        base = min(ed.niveles, key=lambda n: n.z).nombre if ed.niveles else None
+        if r["exportado"] and any(p.material == "albanileria" and p.nivel in (None, base) for p in ed.placas):
+            r["mensaje"] += " Sin la carga de los muros de albañilería: va a su cimiento corrido."
+        return limpiar(r)
     except ErrorSafe as e:
         return {"exportado": False, "mensaje": str(e)}
 
 
 def cimentacion_cargas_base(ed: EdificioDTO, p: Dict[str, Any]) -> Dict[str, Any]:
     """Fuerza de cada columna y placa sobre la cimentación por caso, en globales con z hacia arriba, [Fx, Fy, Fz, Mx, My,
-    Mz] en (cx, cy), el nudo de ETABS de la columna o el centroide de la placa: lo mismo que recibe el FEM (cargas_base). Para verlas en el 3D y revisar signos."""
-    cs = cargas_base(ed, {k: [tuple(q) for q in v] for k, v in (p.get("huellas") or {}).items()})
+    Mz] en (cx, cy), el nudo de ETABS de la columna o el centroide de la placa: lo mismo que recibe el FEM. Una placa trae
+    además la de cada nudo de su base (``nudos``), que es la reacción que entrega ETABS; la suya es solo su suma. Para
+    verlas en el 3D y revisar signos."""
+    cs = unir_contiguos(cargas_base(ed, {k: [tuple(q) for q in v] for k, v in (p.get("huellas") or {}).items()}))
     return {"elementos": [{"id": c.id, "tipo": c.tipo, "etiqueta": c.etiqueta or c.id, "cx": round(c.cx, 4), "cy": round(c.cy, 4),
-                           "casos": {k: [round(float(x), 4) for x in v] for k, v in c.casos.items()}} for c in cs.values()],
+                           "casos": {k: [round(float(x), 4) for x in v] for k, v in c.casos.items()},
+                           "nudos": [{"x": round(x, 4), "y": round(y, 4), "casos": {k: [round(float(f), 4) for f in v] for k, v in n.items()}}
+                                     for x, y, n in c.nudos]} for c in cs.values()],
             "sismo_con_signo": dict((ed.info or {}).get("sismo_con_signo") or {})}

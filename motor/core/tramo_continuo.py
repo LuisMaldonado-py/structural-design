@@ -78,6 +78,48 @@ class TramoContinuo:
         self.x_inicio_global: float = 0.0
         self.x_fin_global: float = self.L_n
 
+        # Peralte variable (cartela): abscisas locales y, en cada una, h y b; la cara superior es recta
+        self.perfil: Optional[ArrayF] = np.asarray(dto.perfil, dtype=float) if dto.perfil else None
+
+    @property
+    def variable(self) -> bool:
+        """La sección cambia a lo largo del tramo (cartela)."""
+        return self.perfil is not None
+
+    def h_en(self, x_local: float) -> float:
+        """Peralte total (cm) en una abscisa local."""
+        return self.h if self.perfil is None else float(np.interp(x_local, self.perfil[:, 0], self.perfil[:, 1]))
+
+    def h_cara(self, lado: str) -> float:
+        """Peralte total (cm) en la cara del apoyo indicada ('izq' | 'der')."""
+        return self.h_en(0.0 if lado == "izq" else self.L_n)
+
+    def seccion_en(self, x_local: float) -> GeometriaSeccion:
+        """Sección transversal en una abscisa local."""
+        if self.perfil is None:
+            return self.seccion
+        s = self.seccion
+        return GeometriaSeccion(b=float(np.interp(x_local, self.perfil[:, 0], self.perfil[:, 2])), h=self.h_en(x_local),
+                                rec_sup=s.rec_sup, rec_inf=s.rec_inf, rec_libre=s.rec_libre)
+
+    def cortante_pendiente(self, x_local: float, d_cm: float) -> float:
+        """
+        Aumento del cortante (tonf) por la cara inclinada de una cartela (E.060 11.1.1.2): la componente vertical de la
+        resultante inclinada, |M|/(0.9·d)·tan β. Solo cuando perjudica, donde |M| crece hacia el lado en que h baja; si el
+        peralte crece con el momento (el voladizo usual) lo reduce y, del lado de la seguridad, no se descuenta.
+        """
+        if self.perfil is None or d_cm <= 0.0:
+            return 0.0
+        dx = 0.01 * self.L_n
+        a, b = max(0.0, x_local - dx), min(self.L_n, x_local + dx)
+        pend = (self.h_en(b) - self.h_en(a)) / 100.0 / (b - a)
+        salida = 0.0
+        for nombre, signo in (("Mmin", -1.0), ("Mmax", 1.0)):
+            m = lambda x: max(0.0, signo * float(np.interp(x, self.x_local, getattr(self, nombre))))  # noqa: B023, E731
+            if (m(b) - m(a)) * pend < 0.0:
+                salida = max(salida, m(x_local) / (0.9 * d_cm / 100.0) * abs(pend))
+        return salida
+
     # Geometría global
     @property
     def b(self) -> float:
@@ -175,7 +217,10 @@ class TramoContinuo:
         # tercio extremo no tiene por qué estar en la cara
         tercio = (x >= self.L_n / 3.0) & (x <= 2.0 * self.L_n / 3.0)
         tercio_izq, tercio_der = x <= self.L_n / 3.0, x >= 2.0 * self.L_n / 3.0
-        idx_pos = int(np.argmax(np.where(tercio, Mpos_dis, -np.inf)))
+        # En una cartela la sección crítica no es la de mayor momento, sino la de mayor M/d
+        brazo = np.ones(n_puntos) if self.perfil is None else \
+            np.array([max(5.0, self.h_en(float(q)) - self.seccion.rec_inf) for q in x]) / max(5.0, self.h - self.seccion.rec_inf)
+        idx_pos = int(np.argmax(np.where(tercio, Mpos_dis / brazo, -np.inf)))
         Mneg_cen = float(np.max(Mneg_dis[tercio]))
 
         return {
@@ -188,9 +233,10 @@ class TramoContinuo:
             "k2": k2,
             "Mmax_caras": Mmax_caras,
             # En la punta de un voladizo el momento es nulo (articulación): su cara se verifica con el valor en la cara,
-            # no con el mayor del tercio, que es el negativo que crece hacia el empotramiento
-            "Mneg_izq": float(Mneg_dis[0] if self.apoyo_izq.es_libre else np.max(Mneg_dis[tercio_izq])),
-            "Mneg_der": float(Mneg_dis[-1] if self.apoyo_der.es_libre else np.max(Mneg_dis[tercio_der])),
+            # no con el mayor del tercio, que es el negativo que crece hacia el empotramiento. En una cartela, también el de la
+            # cara (su sección es otra); el resto del tramo se revisa punto a punto (DetalladorContinuo._as_en_zona)
+            "Mneg_izq": float(Mneg_dis[0] if self.apoyo_izq.es_libre or self.variable else np.max(Mneg_dis[tercio_izq])),
+            "Mneg_der": float(Mneg_dis[-1] if self.apoyo_der.es_libre or self.variable else np.max(Mneg_dis[tercio_der])),
             # El positivo de la cara es el del diagrama en la cara (ya con M+ ≥ k1·M- del cap. 21): el mayor de un
             # tercio extremo suele ser el del vano, que cubre el balancín donde el diagrama supera a la corrida
             "Mpos_izq": float(Mpos_dis[0]),
@@ -231,6 +277,7 @@ class TramoContinuo:
             "materiales": self.materiales.to_dict(),
             "liberado_izq": self.liberado["izq"],
             "liberado_der": self.liberado["der"],
+            "perfil": [] if self.perfil is None else self.perfil.tolist(),
         }
 
     def __repr__(self) -> str:

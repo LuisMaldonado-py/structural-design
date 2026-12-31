@@ -99,6 +99,8 @@ export interface ConfigProyecto {
 export interface ContinuidadApoyo { corrida?: boolean; bastones?: boolean }
 
 export interface Tramo {
+  /** Cartela: [x (m, desde la cara izquierda), h (cm), b (cm)] por punto; vacío: sección constante. */
+  perfil?: number[][];
   id_tramo: number;
   L_n: number;
   b: number;
@@ -175,11 +177,17 @@ export interface Columna {
   reacciones_base?: Record<string, number[]>[];
   /** Solo planos: centro real de la sección respecto a (x, y), en m (punto de inserción y desplazamientos de ETABS). */
   dx_fisico?: number; dy_fisico?: number;
+  /** Cota (m) de su extremo superior si termina antes del nivel. */
+  z_sup?: number | null;
+  /** Forma «P» (sección no típica): vértices en cm, [según el eje 2, según el 3], antihorario, con el centro de su caja en (0, 0). */
+  contorno?: [number, number][];
 }
 
 export interface Placa {
   id: string; label: string; x1: number; y1: number; x2: number; y2: number; espesor: number;
   nivel?: string | null; seccion?: string; fuerzas?: FuerzasElemento | null; material?: "concreto" | "albanileria";
+  /** Borde superior si no llega al nivel (techo inclinado): [[d, z], …], d (m) desde (x1, y1), z la cota. */
+  tope?: number[][];
 }
 
 export interface VigaSecundaria {
@@ -209,6 +217,8 @@ export interface InfoModelo {
   avisos_materiales?: string[];
   /** Columnas importadas en .40x.40 porque su sección no trae medidas (Section Designer y otras formas), una línea por sección. */
   columnas_sin_medidas?: string[];
+  /** Vigas importadas en .25x.50 porque su sección no se pudo leer. */
+  vigas_sin_medidas?: string[];
   modelos_auxiliares?: ModelosAuxiliaresInfo | null;
 }
 
@@ -394,6 +404,8 @@ export interface TramoRender {
   x_fin: number;
   y_fondo: number;
   y_tope: number;
+  /** Cartela: [x, h (cm), b (cm)] por abscisa. `h_cm` e `y_fondo` son los del mayor peralte (engine/perfilViga.ts). */
+  perfil?: number[][];
   refuerzo_inferior: string;
   /** Solicitaciones por caso en las estaciones `x_casos` (distancia desde la cara izquierda); ausentes en modelos guardados antiguos. */
   casos?: Partial<Record<CasoMemoria, { M_max: number[]; M_min: number[]; V_max: number[]; V_min: number[] }>>;
@@ -473,7 +485,6 @@ export interface SeccionTransversal {
   h: number;
   contorno: number[][];
   estribo: number[][];
-  gancho_estribo: number[][][];
   varillas: Varilla[];
   texto_superior: string;
   texto_inferior: string;

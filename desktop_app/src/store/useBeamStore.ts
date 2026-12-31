@@ -12,6 +12,7 @@ import { FUNCIONES, modoDisponible } from "../lib/funciones";
 import { diametrosVigaPorSistema, modoDelSistema, rDireccion, sistemasColumna, usaAlbanileria } from "../lib/sistemaProyecto";
 import { payloadPlanoViga } from "../lib/payloadPlano";
 import { estadoColumna, textoNoCumple, useColumnStore } from "./useColumnStore";
+import { useSeccionColumnaStore } from "./useSeccionColumnaStore";
 import type {
   ArmadoFijo, BarraDespiece, ConfigProyecto, ConfiguracionArmado, ContinuidadApoyo, Direccion, EdicionBarra, EdicionEstribo, Edificio, EstilosCad, OffsetApoyo, OpcionesImportar,
   ModoDiseno, PayloadDiseno, ResumenDisenoViga, SistemaEstructural, VigaEdificio, VigaSecundaria,
@@ -21,8 +22,8 @@ export const NOMBRE_MODO: Record<ModoDiseno, string> = { vigas: "vigas", columna
 
 export type Tema = "claro" | "oscuro";
 export type ColorArea = "albanileria" | "concreto";
-export type Modal = null | "etabs" | "columnas_sin_medidas" | "armado" | "memoria" | "pisos" | "tabla" | "acerca" | "dxf" | "corte" | "secciones" | "ayuda"
-  | "filtros" | "colores" | "elevaciones" | "config_columnas" | "memoria_columna" | "cuadro_columnas" | "pisos_columnas" | "secciones_columnas"
+export type Modal = null | "etabs" | "columnas_sin_medidas" | "armado" | "memoria" | "pisos" | "tabla" | "acerca" | "dxf" | "dxf_detalles" | "corte" | "secciones" | "ayuda"
+  | "filtros" | "colores" | "elevaciones" | "config_columnas" | "memoria_columna" | "memoria_seccion_columna" | "cuadro_columnas" | "pisos_columnas" | "secciones_columnas"
   | "memoria_muro" | "secciones_cimentacion" | "suelo_cimentacion" | "memoria_zapata" | "discretizar_muros"
   | "config_losas" | "secciones_losas" | "metrado_losas" | "memoria_losa" | "tipicos_losas"
   | "config_albanileria" | "memoria_albanileria" | "config_escaleras" | "memoria_escalera";
@@ -457,7 +458,7 @@ export { desplazarApoyosRender, dibujoFisico, payloadDibujo } from "../lib/dibuj
 export function mismaGeometria(a: VigaEdificio, b: VigaEdificio): boolean {
   const ta = a.viga.tramos, tb = b.viga.tramos, pa = a.viga.apoyos, pb = b.viga.apoyos;
   return ta.length === tb.length && pa.length === pb.length
-    && ta.every((t, i) => Math.abs(t.L_n - tb[i].L_n) <= 0.01 && t.b === tb[i].b && t.h === tb[i].h && t.fc === tb[i].fc && t.fy === tb[i].fy && t.x.length === tb[i].x.length)
+    && ta.every((t, i) => Math.abs(t.L_n - tb[i].L_n) <= 0.01 && t.b === tb[i].b && t.h === tb[i].h && JSON.stringify(t.perfil ?? []) === JSON.stringify(tb[i].perfil ?? []) && t.fc === tb[i].fc && t.fy === tb[i].fy && t.x.length === tb[i].x.length)
     && pa.every((q, i) => Math.abs(q.dimension_paralela - pb[i].dimension_paralela) <= 0.01);
 }
 
@@ -541,6 +542,8 @@ export const VISIBLE_INICIAL: Visibilidad = {
 };
 /** La 3D se abre sin extruir y con transparencia, como el modelo analítico de ETABS. */
 export const VISIBLE_3D_INICIAL: Visibilidad = { ...VISIBLE_INICIAL, ext: false, trsp: true, etNiveles: false };
+/** Pórticos por pedido al diseñar los faltantes: uno por proceso del motor (más, y la planta se traba al recibirlos). */
+const TANDA_VIGAS = 8;
 const SIN_DIAGRAMAS = { m33: false, v22: false, m22: false, v33: false, p: false };
 
 /** Sistema estructural de columnas (E.060 21.4 / 21.6) según el de vigas en cada dirección. */
@@ -1064,6 +1067,7 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       }
       // Al abrir el panel, la sección se ve en ARMADO (la vista de trabajo); AUTOCAD se elige después
       if (!get().columnaAbierta) useColumnStore.getState().setCapaSeccion("armado");
+      void useSeccionColumnaStore.getState().abrir(null);      // se ve la columna del modelo, no una sección dibujada
       set({ columnaAbierta: true, pestanaIzq: "columna", elementoActivo: `columna:${id}`, ...(col?.nivel ? { nivel: col.nivel } : {}) });
       try {
         const r = await useColumnStore.getState().seleccionar(id);
@@ -1617,20 +1621,28 @@ export const useBeamStore = create<EstadoBeam>((set, get) => {
       if (!faltan.length) return;
       enCurso += 1;
       set({ ocupado: true, error: null });
-      const total = edificio.vigas.length;
+      const total = edificio.vigas.length, sis = sistemasEspeciales(config, edificio);
+      // Una tarea por pórtico o grupo típico
+      const vistas = new Set<string>(), tareas: { id: string; ids: string[]; fijo?: ArmadoFijo }[] = [];
+      for (const v of faltan) {
+        if (vistas.has(v.id_viga)) continue;   // va en el grupo típico de otra
+        const ids = idsGrupo(edificio, v, gruposPisos, gruposEjes);
+        [v.id_viga, ...ids].forEach((k) => vistas.add(k));
+        // El armado fijado con el lápiz manda, igual que al abrir la viga (el del pórtico o el de su grupo típico)
+        tareas.push({ id: v.id_viga, ids, fijo: get().armadoFijo[v.id_viga] ?? ids.map((k) => get().armadoFijo[k]).find(Boolean) });
+      }
       try {
-        for (const v of faltan) {
-          if (get().disenos[v.id_viga]) continue;   // ya diseñado como parte de un grupo típico
-          set({ mensaje: `Diseñando todas las vigas (${total - faltan.length + faltan.indexOf(v) + 1}/${total})…` });
-          const ids = idsGrupo(edificio, v, gruposPisos, gruposEjes);
-          const sis = sistemasEspeciales(config, edificio);
-          // El armado fijado con el lápiz manda, igual que al abrir la viga (el del pórtico o el de su grupo típico)
-          const fijo = get().armadoFijo[v.id_viga] ?? ids.map((k) => get().armadoFijo[k]).find(Boolean);
-          const pl = ids.length > 1 ? await backend.disenarGrupo(ids, config, fijo, sis) : await backend.disenarViga(v.id_viga, config, fijo, sis);
+        // Por tandas: el motor las reparte entre procesos y entre una y otra atiende lo demás que se le pida
+        for (let i = 0; i < tareas.length; i += TANDA_VIGAS) {
+          set({ mensaje: `Diseñando todas las vigas (${edificio.vigas.filter((v) => get().disenos[v.id_viga]).length}/${total})…` });
+          const tanda = tareas.slice(i, i + TANDA_VIGAS);
+          const pls = await backend.disenarVarias(tanda, config, sis);
           if (get().edificioOriginal !== edificioOriginal) return;   // se abrió otro modelo: lo del anterior no se guarda en este
           const nuevos: Record<string, PayloadDiseno> = {};
-          (pl.grupo ?? [v.id_viga]).forEach((k) => { nuevos[k] = pl; });
+          pls.forEach((pl, k) => { if (!("error" in pl)) (pl.grupo ?? [tanda[k].id]).forEach((q) => { nuevos[q] = pl; }); });
           set((s) => ({ disenos: { ...s.disenos, ...nuevos } }));
+          const falla = pls.find((pl): pl is { error: string } => "error" in pl);
+          if (falla) throw new Error(falla.error);
         }
         set({ mensaje: `Todas las vigas diseñadas: ${total} pórticos.` });
       } catch (e) {

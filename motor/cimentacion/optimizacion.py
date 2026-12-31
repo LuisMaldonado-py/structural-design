@@ -272,8 +272,7 @@ def _zapata(modelo: ModeloCimentacionDTO, g: Grupo, caja: Caja, h: float, tipo: 
             previa: Optional[ZapataDTO] = None) -> ZapataDTO:
     r = lambda v: round(v, 3)  # noqa: E731
     z = ZapataDTO(zid or _nuevo_id([q.id for q in modelo.zapatas]), tipo, r(caja[0]), r(caja[1]), r(caja[2]), r(caja[3]),
-                  _seccion(modelo, h), [x.id for x in g.regiones if x.tipo == "columna"],
-                  [x.id for x in g.regiones if x.tipo == "placa"])
+                  _seccion(modelo, h), *([x.id for r in g.regiones for x in (r.miembros or [r]) if x.tipo == t] for t in ("columna", "placa")))
     if previa:
         z.tipo_manual, z.qadm, z.ks, z.hr = previa.tipo_manual, previa.qadm, previa.ks, previa.hr
     return z

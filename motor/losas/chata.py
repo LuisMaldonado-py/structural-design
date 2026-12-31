@@ -4,7 +4,8 @@
 Solo informativo: la vista «Armado» lo muestra al hacer clic en la chata; no va a la memoria ni al plano.
 Unidades: m y tonf en los diagramas; cm, cm², kgf/cm² en la sección.
 
-- Envolvente: Mu = f_cm·M_CM + f_cv·M_CV, Vu igual (sin alternancia, como las franjas); de cara a cara de sus apoyos.
+- Fuerzas: Mu = f_cm·M_CM + f_cv·M_CV, Vu igual; con alternancia de la carga viva, la envolvente de sus casos como en
+  las franjas (M⁺ del máximo, M⁻ del mínimo, |Vu| mayor); de cara a cara de sus apoyos.
 - Flexión (10.2): sección rectangular b × h, d = h − r − de − db/2 con r = 3 cm libres; As mínimo 0.7·√f'c/fy·b·d
   (10.5.2) o 4/3 del calculado (10.5.3); As máximo 0.75·Asb (10.3.4). Dos barras corridas por cara, de 1/2"; donde el
   momento pide más, bastones de 1/2" o 5/8" en la misma capa (separación libre ≥ db y 2.5 cm, 7.6.1): superiores en
@@ -183,32 +184,39 @@ def _en(s: np.ndarray, v: np.ndarray, x: float) -> float:
 
 
 def disenar(s: Sequence[float], M: Dict[str, Sequence[float]], V: Dict[str, Sequence[float]], caras: Tuple[float, float],
-            largo: float, b: float, h: float, mat: Material, f_cm: float, f_cv: float, sistema: str = "porticos") -> Dict[str, Any]:
+            largo: float, b: float, h: float, mat: Material, f_cm: float, f_cv: float, sistema: str = "porticos",
+            envolvente: Optional[Dict[str, np.ndarray]] = None) -> Dict[str, Any]:
     """Diseño de consulta de la chata. ``s``, ``M``, ``V``: diagramas por caso a lo largo de la barra (m desde su
     inicio); ``caras``: sus extremos dibujados (las caras de sus apoyos); ``largo``: la barra; b, h en m; ``sistema``:
-    el del proyecto en la dirección de la chata («porticos», «muros», «albanileria» o «no_sismica»)."""
+    el del proyecto en la dirección de la chata («porticos», «muros», «albanileria» o «no_sismica»); ``envolvente``:
+    «Mmax», «Mmin», «Vmax» y «Vmin» últimos en ``s`` (alternancia de la carga viva)."""
     s_ = np.asarray(s, float)
     Mu = f_cm * np.asarray(M["CM"], float) + f_cv * np.asarray(M.get("CV", np.zeros_like(s_)), float)
     Vu = f_cm * np.asarray(V["CM"], float) + f_cv * np.asarray(V.get("CV", np.zeros_like(s_)), float)
     a, c = caras
     ln = c - a
     dentro = (s_ > a + 1e-6) & (s_ < c - 1e-6)
+
+    def entre_caras(v: np.ndarray) -> np.ndarray:
+        return np.concatenate([[_en(s_, v, a)], v[dentro], [_en(s_, v, c)]])
     ss = np.concatenate([[a], s_[dentro], [c]])
-    mu = np.concatenate([[_en(s_, Mu, a)], Mu[dentro], [_en(s_, Mu, c)]])
-    vu = np.concatenate([[_en(s_, Vu, a)], Vu[dentro], [_en(s_, Vu, c)]])
+    mu, vu = entre_caras(Mu), entre_caras(Vu)
+    env = {k: entre_caras(v) for k, v in envolvente.items()} if envolvente else None
+    mu_max, mu_min = (env["Mmax"], env["Mmin"]) if env else (mu, mu)
+    vu_abs = np.maximum(np.abs(env["Vmax"]), np.abs(env["Vmin"])) if env else vu
     b_cm, h_cm = b * 100, h * 100
     # Flexión: el negativo de cada mitad con sus bastones en su apoyo; el positivo, con el suyo al centro
     hay_izq, hay_der = a > 1e-3, largo - c > 1e-3
     # Con un solo apoyo (la chata termina en la losa) todo el negativo es de ese apoyo
     medio = (a + c) / 2 if hay_izq == hay_der else c + 1.0 if hay_izq else a - 1.0
     izq, der = ss <= medio + 1e-9, ss >= medio - 1e-9
-    k_izq = int(np.argmin(np.where(izq, mu, np.inf))) if izq.any() else 0
-    k_der = int(np.argmin(np.where(der, mu, np.inf))) if der.any() else len(ss) - 1
-    k_pos = int(np.argmax(mu))
-    corr_sup, sup = _cara({"izq": (min(0.0, float(mu[k_izq])) if izq.any() else 0.0, float(ss[k_izq])),
-                           "der": (min(0.0, float(mu[k_der])) if der.any() else 0.0, float(ss[k_der]))},
+    k_izq = int(np.argmin(np.where(izq, mu_min, np.inf))) if izq.any() else 0
+    k_der = int(np.argmin(np.where(der, mu_min, np.inf))) if der.any() else len(ss) - 1
+    k_pos = int(np.argmax(mu_max))
+    corr_sup, sup = _cara({"izq": (min(0.0, float(mu_min[k_izq])) if izq.any() else 0.0, float(ss[k_izq])),
+                           "der": (min(0.0, float(mu_min[k_der])) if der.any() else 0.0, float(ss[k_der]))},
                           b_cm, h_cm, mat, False)
-    corr_inf, inf = _cara({"centro": (max(0.0, float(mu[k_pos])), float(ss[k_pos]))}, b_cm, h_cm, mat, True)
+    corr_inf, inf = _cara({"centro": (max(0.0, float(mu_max[k_pos])), float(ss[k_pos]))}, b_cm, h_cm, mat, True)
     inf_c = inf["centro"]
     sup_rige = max(sup.values(), key=lambda q: abs(q["mu"]))
 
@@ -223,7 +231,7 @@ def disenar(s: Sequence[float], M: Dict[str, Sequence[float]], V: Dict[str, Sequ
         if not q["baston"]:
             continue
         n, diam = q["baston"]
-        dist, m_ = (ss - a, mu) if lado == "izq" else ((c - ss)[::-1], mu[::-1])
+        dist, m_ = (ss - a, mu_min) if lado == "izq" else ((c - ss)[::-1], mu_min[::-1])
         L = arm.largo_superior(dist, m_, [(_area([q["baston"]]), diam)], q["sec"], mat, ln, as_corrido=_area(corr_sup))[0]
         hay = hay_izq if lado == "izq" else hay_der
         x0, x1 = ((x_ini, min(a + L, c)) if lado == "izq" else (max(c - L, a), x_fin))
@@ -233,13 +241,13 @@ def disenar(s: Sequence[float], M: Dict[str, Sequence[float]], V: Dict[str, Sequ
                        "largo_izq": L if lado == "der" else 0.0, "largo_der": L if lado == "izq" else 0.0, "clave": f"sup:{lado}", "fijo": False})
     if inf_c["baston"]:
         n, diam = inf_c["baston"]
-        x0, x1 = arm.tramo_inferior(ss, mu, a, c, phi_mn(_area(corr_inf), inf_c["sec"], mat, True), diam, inf_c["sec"], mat)
+        x0, x1 = arm.tramo_inferior(ss, mu_max, a, c, phi_mn(_area(corr_inf), inf_c["sec"], mat, True), diam, inf_c["sec"], mat)
         barras.append({"cara": "inf", "tramo": 0, "orden": 1, "d": diam, "n": n, "s": None, "as": _area([inf_c["baston"]]),
                        "texto": _texto([inf_c["baston"]]), "x0": x0, "x1": x1, "gancho0": False, "gancho1": False, "clave": "bast:0", "fijo": False})
 
     d = min(q["d"] for q in list(sup.values()) + [inf_c])
     db_long = min(TABLA_ACEROS[q["d"]]["diam"] for q in barras)
-    corte = _estribos(ss, vu, a, c, b_cm, h_cm, d, db_long, mat, sistema)
+    corte = _estribos(ss, vu_abs, a, c, b_cm, h_cm, d, db_long, mat, sistema)
     fallas: List[str] = []
     for nombre, q in (("superior", sup_rige), ("inferior", inf_c)):
         if q["cumple"]:
@@ -271,14 +279,14 @@ def disenar(s: Sequence[float], M: Dict[str, Sequence[float]], V: Dict[str, Sequ
                 "ladrillos": 0, "dc": v / z["phi_vn"] if z["phi_vn"] > 0 else math.inf}
 
     sup_s, inf_s = {k: limpio(q) for k, q in sup.items()}, limpio(inf_c)
-    flexion = {"izq": {**(sup_s["izq"] if mu[0] < 0 else inf_s), "mu": float(mu[0]), "x": a},
-               "der": {**(sup_s["der"] if mu[-1] < 0 else inf_s), "mu": float(mu[-1]), "x": c}}
-    if mu[k_pos] > 1e-6:
+    flexion = {"izq": {**(sup_s["izq"] if mu_min[0] < 0 else inf_s), "mu": float(mu_min[0]), "x": a},
+               "der": {**(sup_s["der"] if mu_min[-1] < 0 else inf_s), "mu": float(mu_min[-1]), "x": c}}
+    if mu_max[k_pos] > 1e-6:
         flexion["centro"] = inf_s
     mayor = lambda k: max((q["d"] for q in barras if q["cara"] == k), key=lambda t: TABLA_ACEROS[t]["diam"])          # noqa: E731
     return {
         "b": b, "h": h, "d": d / 100, "caras": [a, c], "apoyos": apoyos,
-        "s": ss.tolist(), "Mu": mu.tolist(), "Vu": vu.tolist(),
+        "s": ss.tolist(), "Mu": mu.tolist(), "Vu": vu.tolist(), **({"env": {k: v.tolist() for k, v in env.items()}} if env else {}),
         "flexion": flexion, "corte": {"izq": cara(corte["vu_izq"]), "der": cara(corte["vu_der"])},
         "capacidad": {k: arm.capacidad_cara(a, c, barras, k, _seccion(b_cm, h_cm, [(1, mayor(k))]), mat) for k in ("sup", "inf")},
         "capacidad_corte": [[z["x0"], z["x1"], z["phi_vn"]] for z in corte["zonas"]],

@@ -244,6 +244,7 @@ def piezas(sec: Seccion, elementos: list[ElementoTransversal],
     op = op or OpcionesDetalle()
     out: list[Pieza] = []
     n_est = n_gra = n_rom = 0
+    n_pri = sum(e.nombre.startswith("Estribo principal") for e in elementos)
     for idx, e in enumerate(elementos):
         de = acero(e.diametro).db
         ext = max(op.ext_db * de, op.ext_min)
@@ -253,9 +254,20 @@ def piezas(sec: Seccion, elementos: list[ElementoTransversal],
             out.append(Pieza("Z" if espiral else "C", "Z" if espiral else "C", e, de, v, True,
                              [(0.0, 0.0, r)], (0.0, 0.0)))
             continue
+        dibujada = not isinstance(e, ElementoTransversal)     # sección dibujada: sus esquinas, y el gancho donde lo pone el editor
         if e.tipo in (TipoElemento.ESTRIBO, TipoElemento.ROMBO):
             p = e.vertices(sec)
-            if e.tipo == TipoElemento.ESTRIBO:
+            if dibujada:
+                cerca = [(q, sec.barra_cercana(*q)) for q in p]       # la esquina va a su barra, si la tiene a menos de 2 cm
+                p = np.array([(b.x, b.y) if math.hypot(b.x - q[0], b.y - q[1]) < 2.0 else q for q, b in cerca], dtype=float)
+                u, v = p - np.roll(p, 1, axis=0), np.roll(p, -1, axis=0) - p
+                if np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]).min() < 2.0:      # dos esquinas juntas o tres en línea
+                    raise ValueError(f"{e.nombre}: las barras de un estribo deben estar en esquinas opuestas (use una grapa)")
+                p = np.roll(_horario(p), -((idx if idx < n_pri else idx - n_pri + 1) % 4), axis=0)
+                tipo = "E" if e.tipo == TipoElemento.ESTRIBO else "O"
+                n_est, n_rom = n_est + (tipo == "E"), n_rom + (tipo == "O")
+                nombre = f"{tipo}{n_est if tipo == 'E' else n_rom}"
+            elif e.tipo == TipoElemento.ESTRIBO:
                 # orden horario sup-izq, sup-der, inf-der, inf-izq y giro a la esquina del gancho
                 x0, x1 = p[:, 0].min(), p[:, 0].max()
                 y0, y1 = p[:, 1].min(), p[:, 1].max()
@@ -277,14 +289,16 @@ def piezas(sec: Seccion, elementos: list[ElementoTransversal],
                 p = np.roll(p, -k0, axis=0)
                 n_rom += 1
                 tipo, nombre = "O", f"O{n_rom}"
-            pines = _aplicar_mandril([(q, _radio_pin(sec, *q, de, op)) for q in p], de, op)
+            pines = _aplicar_mandril([(q, _radio_pin(sec, *q, de, op, 2.0 if dibujada else 3.0)) for q in p], de, op)
             v = _envolver_cerrado(pines, ext)
             out.append(Pieza(nombre, tipo, e, de, v, False,
                              [(float(q[0]), float(q[1]), r) for q, r in pines]))
             continue
         # grapa
-        a, b = sec.barra(e.i), sec.barra(e.j)
-        if e.voltear:
+        a, b = (sec.barra_cercana(*q) for q in e.vertices(sec)) if dibujada else (sec.barra(e.i), sec.barra(e.j))
+        if a is b:
+            raise ValueError(f"{e.nombre}: una grapa une dos barras distintas")
+        if not dibujada and e.voltear:
             a, b = b, a
         A, B = np.array([a.x, a.y]), np.array([b.x, b.y])
         ra, rb = a.db / 2 + de / 2, b.db / 2 + de / 2

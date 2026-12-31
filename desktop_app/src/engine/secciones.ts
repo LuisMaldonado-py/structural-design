@@ -1,6 +1,7 @@
 // Disposición de varillas en las secciones transversales con las barras editadas
 // (port de ExportadorJSONVigaContinua._barras_en_seccion).
 
+import { esCartela } from "./perfilViga";
 import type { BarraDespiece, EstriboRender, PayloadDiseno, SeccionTransversal, Varilla } from "../types/beamDTO";
 import { diamBarra } from "./aceros";
 import { seccionesDePayload } from "./capacidad";
@@ -24,7 +25,9 @@ export function seccionesEditadas(
     const varillas: Varilla[] = piel === undefined ? s.varillas.filter((v) => v.cara === "lateral") : [];
     if (piel && piel.n > 0) {
       const db = diamBarra(piel.diametro) / 100, x0 = recLat + db / 2, x1 = s.b - recLat - db / 2;
-      Array.from({ length: piel.n }, (_, k) => (s.h * (k + 1)) / (piel.n + 1)).forEach((y) => [x0, x1].forEach((x) =>
+      // Cartela: las líneas de piel van a una altura fija bajo la cara superior; quedan las que caben en este corte
+      const tr = p.tramos_render[s.tramo_idx], H = esCartela(tr) ? tr.h_cm / 100 : s.h;
+      Array.from({ length: piel.n }, (_, k) => (H * (k + 1)) / (piel.n + 1) - (H - s.h)).filter((y) => H === s.h || y > 0.08).forEach((y) => [x0, x1].forEach((x) =>
         varillas.push({ x, y, r: db / 2, diametro: piel.diametro, id_barra: `PIEL_TRAMO_${s.tramo_idx + 1}`, tipo: "PIEL", capa: 0, cara: "lateral" })));
     }
     (["sup", "inf"] as const).forEach((cara) => {

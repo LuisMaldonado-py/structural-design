@@ -33,3 +33,19 @@ export function acomodarBarras<T>(
   }
   return { circulos, radioEstribo: Math.max(0, ...circulos.map((c) => c.r)) + holgura };
 }
+
+/** Gancho a 135° del estribo en la sección (m): largo de cada extremo y separación entre los dos (gancho_estribo del motor). */
+export const LARGO_GANCHO = 0.10, SEP_GANCHO = 0.016;
+
+/**
+ * Los dos extremos del gancho a 135°: líneas paralelas a 45° que nacen en la esquina redondeada superior izquierda del
+ * estribo (x0, ySup; radio r) y entran al núcleo. `haciaAbajo`: 1 en px (y crece hacia abajo), −1 en m. Las mismas en el
+ * visor, la memoria y el plano (motor/cad/autocad_continuo_engine.py, gancho_estribo).
+ */
+export function ganchoEstribo(x0: number, ySup: number, r: number, haciaAbajo: 1 | -1, largo = LARGO_GANCHO, sep = SEP_GANCHO): [[number, number], [number, number]][] {
+  const c = Math.SQRT1_2, m = Math.min(sep / 2, r), ini = r - Math.sqrt(r * r - m * m) * c;   // sobre el arco de la esquina
+  return ([-1, 1] as const).map((q) => {
+    const dx = ini + q * m * c, dy = ini - q * m * c;
+    return [[x0 + dx, ySup + haciaAbajo * dy], [x0 + dx + largo * c, ySup + haciaAbajo * (dy + largo * c)]];
+  });
+}

@@ -6,14 +6,15 @@
 import type { Edificio, OffsetApoyo, Placa } from "../types/beamDTO";
 import type { Refuerzo3D } from "./armado3d";
 import { columnaFisica, deNivel, huellaColumna } from "./geometria";
-import { restarHuellas } from "./lienzoPlano";
-import { losasFisicas, refuerzoLosas, type DatosLosas3D } from "./losas3d";
+import { piezasColumna, restarHuellas } from "./lienzoPlano";
+import { ladrillosTecho, losasFisicas, refuerzoLosas, type DatosLosas3D } from "./losas3d";
 import { modeloFisico } from "./modeloFisico";
 import type { P2 } from "./piezasTransversales";
 
 export type TipoSolidoPiso = "losa" | "viga" | "columna" | "placa" | "ladrillo";
 export interface SolidoPiso { tipo: TipoSolidoPiso; contorno: P2[]; z0: number; z1: number }
-export interface Piso3D { solidos: SolidoPiso[]; barras: Refuerzo3D[] }
+/** `techo`: ladrillo entre las viguetas de los aligerados, para la vista realista. */
+export interface Piso3D { solidos: SolidoPiso[]; barras: Refuerzo3D[]; techo: { contorno: P2[]; z0: number; z1: number; enX: boolean }[] }
 
 /** Columnas y muros bajan este tanto por debajo del fondo de la viga más peraltada: solo para ver que el piso apoya. */
 export const TRAMO_APOYOS = 0.6;
@@ -36,10 +37,12 @@ export function piso3D(ed: Edificio, nivel: string, offs: Record<string, OffsetA
     solidos.push({ tipo: esAlb(p) ? "ladrillo" : "placa", contorno: c, z0: zPie, z1: tope });
   });
   // Losas: sin lo que ocupan los apoyos (vigas, columnas y muros llegan hasta su cara superior)
-  const quita = [...fis.vigas.map((v) => v.poligono), ...columnas, ...muros.map((p) => fis.muros.contornos.get(p.id)!)];
+  const quita = [...fis.vigas.map((v) => v.poligono), ...columnas.flatMap(piezasColumna), ...muros.map((p) => fis.muros.contornos.get(p.id)!)];
   const chatas = new Set((d.niveles[nivel]?.detalles ?? []).map((q) => q.id));
   losasFisicas(ed, d).filter((l) => l.nivel === nivel && !(l.z?.length)).forEach((l) => {
     restarHuellas(l.poligono as P2[], quita).forEach((c) => solidos.push({ tipo: chatas.has(l.id ?? "") ? "viga" : "losa", contorno: c, z0: z - l.espesor, z1: z }));
   });
-  return { solidos, barras: refuerzoLosas(ed, d).filter((b) => b.nivel === nivel) };
+  const techo = ladrillosTecho(ed, d).filter((q) => q.nivel === nivel)
+    .flatMap((q) => restarHuellas(q.contorno, quita).map((c) => ({ contorno: c, z0: z + q.z0, z1: z + q.z1, enX: q.enX })));
+  return { solidos, techo, barras: refuerzoLosas(ed, d).filter((b) => b.nivel === nivel) };
 }

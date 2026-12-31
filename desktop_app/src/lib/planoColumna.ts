@@ -77,15 +77,15 @@ function descripcionTL(forma: string, d: Record<string, unknown>): string {
     : forma === "L" && d.bx ? `L ${c("bx")}x${c("by")} (alas ${c("tx")} y ${c("ty")})` : "";
 }
 
-/** Sección de la columna con la notación del plano: rectangular «.60x.50» (b en X, h en Y) y circular «Ø.60»; en T o en
- *  L, su nombre en el modelo (o sus medidas, si no lo tiene). La misma en el editor de la sección, la memoria, el cuadro
+/** Sección de la columna con la notación del plano: rectangular «.60x.50» (b en X, h en Y) y circular «Ø.60»; en T, en L o
+ *  en una no típica, su nombre en el modelo (o sus medidas, si no lo tiene). La misma en el editor de la sección, la memoria, el cuadro
  *  de columnas y los pisos típicos (texto_seccion del motor): desde el diseño o desde la columna del modelo (también sin
  *  diseñar). */
 export function nombreSeccion(q: Pick<ResultadoColumna, "seccion" | "seccion_etabs"> | Columna): string {
   if ("bx" in q) {
     const forma = (q.forma ?? "R").toUpperCase(), d = q.dims ?? {};
     if (forma === "C" && d.D) return `Ø${formatoCota(d.D / 100)}`;
-    return ((forma === "T" || forma === "L") && (q.seccion || descripcionTL(forma, d))) || seccionTxt(q.bx, q.by);
+    return ((forma === "T" || forma === "L" || forma === "P") && (q.seccion || descripcionTL(forma, d))) || seccionTxt(q.bx, q.by);
   }
   const s = q.seccion, [x0, y0, x1, y1] = s.caja;
   if (s.circular) return `Ø${formatoCota(s.D / 100)}`;
@@ -126,3 +126,13 @@ export function planoColumna(r: ResultadoColumna): PlanoMuro {
   const semi = Math.max((cx1 - cx0) / 2 + 0.55, anchoAcero / 2, anchoEst / 2);
   return { nombre: `Columna ${r.label}`, trazos, barras, textos, cotas, escala: 1, caja: [xc - semi, y - INTERLINEA - 0.15, xc + semi, cy1 + 0.15] };
 }
+
+/** «X-X» o «Y-Y»: el sismo que actúa según un eje local; en una columna girada 90° es el otro. */
+export const sismoDe = (eje: "X" | "Y", cruzados?: boolean): string => ((eje === "X") !== !!cruzados ? "X-X" : "Y-Y");
+/** Dirección de un cortante: «X-X»; en una columna girada, la global con su fuerza local, «Y-Y (V2)». */
+export const direccionCorte = (d: "X" | "Y", cruzados?: boolean): string => sismoDe(d, cruzados) + (cruzados ? ` (${d === "X" ? "V2" : "V3"})` : "");
+/** «SISMO X-X» de un P-M; con un grupo de columnas en las dos orientaciones, los dos. */
+export const sismoDemandas = (eje: "x" | "y", r: { ejes_cruzados?: boolean; patron?: { demandas: Record<"x" | "y", { etiqueta: string }[]> } | null }): string => {
+  const s = new Set((r.patron?.demandas[eje] ?? []).flatMap((d) => /S([XY])/.exec(d.etiqueta)?.[1] ?? []));
+  return s.size === 2 ? "X-X e Y-Y" : s.size === 1 ? `${[...s][0]}-${[...s][0]}` : sismoDe(eje === "x" ? "Y" : "X", r.ejes_cruzados);
+};

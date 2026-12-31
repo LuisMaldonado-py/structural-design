@@ -9,7 +9,7 @@ import { FUENTE_AUTOCAD, FUENTE_PLANO_APP, FUENTE_POR_ALTURA, aciHex, grosorPx, 
 import { ALTURA_TEXTO, alturaCota, AUX_ADENTRO, AUX_AFUERA, MARCA_COTA, R_BARRA_MIN, TRAZO_EJE, TRAZO_SEGMENTADO, lineaCotaAlineada, type CapaPlano, type ColorPlano, type EditaPlano, type MaterialRelleno, type PlanoMuro, type RolTrazo, type TrazoPlano, COLORES_PLANO } from "../../lib/planoMuro";
 import type { P2 } from "../../lib/piezasTransversales";
 import { trazoMurosUnidos } from "../../lib/geometria";
-import { trayectoAchurado, type AchuradoPlano, type TipoAchurado } from "../../lib/patronesAchurado";
+import { esLleno, trayectoAchurado, type AchuradoPlano, type TipoAchurado } from "../../lib/patronesAchurado";
 import { anchoRomans } from "../../lib/fuenteRomans";
 
 const COLOR_ROL: Record<RolTrazo, string> = {
@@ -81,7 +81,9 @@ export function VistaPlanoMuro({ plano, X, Y, k, tinta, autocad, minTexto = 0, a
   // En las dos vistas el texto es el de AutoCAD (fuente angosta, la altura es la de las mayúsculas y el ancho el del
   // plano): ocupa lo mismo y nada se encima distinto; la vista app no lo inclina
   const fuente = (h: number) => Math.max(minTexto, h * FUENTE_POR_ALTURA);
-  const estiloTexto = { fontFamily: cad ? FUENTE_AUTOCAD : FUENTE_PLANO_APP };
+  // Como impreso (letra de AutoCAD en una tinta): la Romans es de un solo pelo y en papel blanco se pierde; lleva su trazo
+  const impreso = cad && tinta ? { stroke: tinta, strokeWidth: 0.45, vectorEffect: "non-scaling-stroke" as const } : {};
+  const estiloTexto = { fontFamily: cad ? FUENTE_AUTOCAD : FUENTE_PLANO_APP, ...impreso };
   const inclinar = cad ? ` skewX(${-cad.oblicuo})` : "";
   // Ancho real de AutoCAD (ROMANS, carácter por carácter: lib/fuenteRomans.ts): lo que choca en AutoCAD choca aquí
   const anchoCad = (texto: string, hpx: number) => (texto.length ? { textLength: anchoRomans(texto, hpx, cad?.factorAncho ?? 1), lengthAdjust: "spacingAndGlyphs" as const } : {});
@@ -144,7 +146,8 @@ export function VistaPlanoMuro({ plano, X, Y, k, tinta, autocad, minTexto = 0, a
       : t.rol === "contorno" || t.rol === "limite" ? anchoPlantaApp(t) ?? ANCHO_APP.contorno : t.rol === "guia" || t.rol === "simbolo" ? ANCHO_APP.fina : ANCHO_APP.linea;
     const segmentado = t.segmentado || (cad?.capas[t.capa]?.segmentada ?? false) || t.capa === "eje" || t.capa === "ejes_planta";
     const props = {
-      fill: "none", stroke: tinta ?? propio(t.color) ?? deCapa(t.capa) ?? color(t.rol), strokeWidth: ancho, strokeLinejoin: "round" as const, strokeLinecap: "round" as const,
+      // El borde de la hoja no se imprime: en gris, solo para verla
+      fill: "none", stroke: t.capa === "borde_hoja" ? "#b5b5b5" : tinta ?? propio(t.color) ?? deCapa(t.capa) ?? color(t.rol), strokeWidth: ancho, strokeLinejoin: "round" as const, strokeLinecap: "round" as const,
       strokeDasharray: t.capa === "eje" || t.capa === "ejes_planta" ? `${TRAZO_EJE[0] * km} ${TRAZO_EJE[1] * km}` : segmentado ? `${TRAZO_SEGMENTADO[0] * km} ${TRAZO_SEGMENTADO[1] * km}` : undefined,
       // Como en AutoCAD: el mismo grosor a cualquier zoom (al acercar, las líneas no engordan)
       vectorEffect: "non-scaling-stroke" as const,
@@ -159,7 +162,7 @@ export function VistaPlanoMuro({ plano, X, Y, k, tinta, autocad, minTexto = 0, a
   const colorAchurado = (a: AchuradoPlano) => tinta ?? (cad ? cad.capas[a.capa].color : piedra(a) || a.tipo === "sobrecimiento" ? "var(--sb-piedra)" : a.capa === "terreno" ? "var(--sb-terreno)" : a.capa === "albanileria" ? "var(--sb-wall-alb-stroke)" : "var(--sb-text-dim)");
   // (sobre el relleno de columnas y placas, en el tono del texto: que se lea)
   // El terreno es fondo: en la vista app (y la memoria) su trama va atenuada, para que el concreto y el acero manden
-  const rayas = (a: AchuradoPlano, i: number) => <path key={`a${i}`} d={trayectoAchurado(piedra(a) && a.tipo === "piedra" ? menuda(a) : a)} fill="none"
+  const rayas = (a: AchuradoPlano, i: number) => <path key={`a${i}`} d={trayectoAchurado(piedra(a) && a.tipo === "piedra" ? menuda(a) : a)} fill={esLleno(a) ? colorAchurado(a) : "none"}
                                                        stroke={sobreColumnas(a) && !tinta ? "var(--sb-text)" : colorAchurado(a)}
                                                        strokeOpacity={!cad && !tinta && a.capa === "terreno" && !piedra(a) && a.tipo !== "sobrecimiento" ? 0.55 : undefined}
                                                        strokeWidth={cad ? 0.6 : ANCHO_APP.fina} strokeLinecap="round" vectorEffect="non-scaling-stroke" />;
@@ -191,12 +194,14 @@ export function VistaPlanoMuro({ plano, X, Y, k, tinta, autocad, minTexto = 0, a
       {plano.cotas.map(cota)}
       {plano.textos.map((t, i) => {
         const [x, y] = P(t.p);
-        const titulo = t.altura === "titulo" || t.altura === "subtitulo", h = ALTURA_TEXTO[t.altura] * km * e;
+        const titulo = t.altura === "titulo" || t.altura === "subtitulo", h = (t.h ?? ALTURA_TEXTO[t.altura]) * km * e;
         // Un nivel editable (NPT=+0.00): su valor en azul
         const ed = editar && t.edita, igual = t.texto.indexOf("=");
+        // Membrete: Arial de verdad, derecha, con su propio ancho (las mayúsculas miden 0.716 de la fuente)
+        const arial = t.fuente === "arial";
         return (
-          <text key={`t${i}`} x={0} y={0} transform={`translate(${x},${y})${t.giro ? ` rotate(${-t.giro})` : ""}${inclinar}`} fontSize={fuente(h)}
-                fontWeight={400} {...estiloTexto} {...anchoCad(t.texto, h)} textDecoration={t.subrayado ? "underline" : undefined}
+          <text key={`t${i}`} x={0} y={0} transform={`translate(${x},${y})${t.giro ? ` rotate(${-t.giro})` : ""}${arial ? "" : inclinar}`} fontSize={arial ? h / 0.716 : fuente(h)}
+                fontWeight={400} {...(arial ? { fontFamily: "Arial, sans-serif" } : { ...estiloTexto, ...anchoCad(t.texto, h) })} textDecoration={t.subrayado ? "underline" : undefined}
                 fill={tinta ?? propio(t.color) ?? (!cad && t.capa === "columnas_planta" ? textoC : deCapa(t.capa)) ?? (titulo ? textoC : tenueC)} dominantBaseline={t.alinear === "centro" ? "central" : "alphabetic"}
                 textAnchor={t.alinear === "centro" ? "middle" : t.alinear === "izq" ? "start" : "end"}
                 {...pulsable(t.edita)}>

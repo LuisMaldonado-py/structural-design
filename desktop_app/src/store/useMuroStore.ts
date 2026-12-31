@@ -505,6 +505,8 @@ function desplazarMallaVertical(sec: SeccionMuro, p: PanelMuro, rAntes: number, 
   });
 }
 
+const avisoRetiradas = (n: number): string => `Se retiraron ${n} estribo(s) o grapa(s) porque ya no existe una barra donde se apoyaban.`;
+
 /** Retira los estribos y grapas dibujados a mano cuyas barras ya no existen; devuelve cuántos retiró. */
 export function podarExtras(sec: SeccionMuro): number {
   let retiradas = 0;
@@ -663,12 +665,12 @@ export const useMuroStore = create<EstadoMuro>((set, get) => {
              R_x: rDireccion(c, "X"), R_y: rDireccion(c, "Y"), irregular: c.irregular === true };
   };
 
-  /** Diseño inicial con las cargas (motor: proponer_muro): bordes por flexocompresión, malla por corte, estribos y grapas.
+  /** Armado de partida que cumple flexocompresión con las cargas (motor: proponer_muro); lo demás lo diseña el usuario.
    *  Sin cargas o si el motor no puede, queda la sección como vino. */
   const propuesta = async (id: string, sec: SeccionMuro, cargas: CargaMuro[]): Promise<SeccionMuro> => {
     if (!cargas.length) return sec;
     try {
-      return (await backend.muroProponer(sec, materialesDe(id), cargas, await opcionesDiseno(id), get().armado)).seccion;
+      return (await backend.muroProponer(sec, materialesDe(id), cargas, get().armado)).seccion;
     } catch {
       return sec;
     }
@@ -678,6 +680,9 @@ export const useMuroStore = create<EstadoMuro>((set, get) => {
   let modelo = 0;
   const OTRO_MODELO = "Se abrió otro modelo: el diseño anterior se interrumpió.";
   const siSigue = (m: number): void => { if (m !== modelo) throw new Error(OTRO_MODELO); };
+
+  /** Secciones nuevas como vinieron del modelo: al diseñarlas se propone su armado de partida (si nadie las cambió antes). */
+  const sinProponer = new Map<string, SeccionMuro>();
 
   const cargarPiso = async (id: string, etabs: boolean): Promise<void> => {
     const m = modelo;
@@ -703,11 +708,9 @@ export const useMuroStore = create<EstadoMuro>((set, get) => {
                                          vigas_perpendiculares: r.vigas_perpendiculares ?? [],
                                          fc: r.fc ?? s.opciones[id]?.fc ?? null, Ec: r.Ec ?? s.opciones[id]?.Ec ?? null } },   // el material es el del modelo de ETABS
     }));
-    // Sección nueva: el armado sale de las cargas (el cortante del sismo fija la malla y los estribos)
     if (!get().secciones[id]) {
-      const prop = await propuesta(id, sec, cargas);
-      siSigue(m);
-      set((s) => ({ secciones: { ...s.secciones, [id]: s.secciones[id] ?? prop } }));
+      sinProponer.set(id, sec);
+      set((s) => ({ secciones: { ...s.secciones, [id]: sec } }));
     }
   };
 
@@ -767,6 +770,14 @@ export const useMuroStore = create<EstadoMuro>((set, get) => {
       siSigue(m);
       set((st) => ({ opciones: { ...st.opciones, [x]: { ...st.opciones[x], vigas_perpendiculares: vp } } }));
     }
+    // Sección nueva: un solo armado de partida, con las cargas de todos los pisos que lo comparten
+    const nueva = sinProponer.get(patron);
+    if (nueva && get().secciones[patron] === nueva) {
+      const prop = await propuesta(patron, nueva, cargasDiseno(id));
+      siSigue(m);
+      set((st) => ({ secciones: { ...st.secciones, [patron]: prop } }));
+    }
+    ids.forEach((x) => sinProponer.delete(x));
     const s = get();
     const sec = s.secciones[patron];
     const secDiseno = sec;      // siempre la sección completa: las subsecciones son análisis aparte
@@ -818,8 +829,10 @@ export const useMuroStore = create<EstadoMuro>((set, get) => {
     try {
       const lista = await rehacerGeometria(nueva);
       siSigue(m);
+      const retiradas = podarExtras(lista);
       lista.barras.forEach((b, i) => { b.id = i + 1; b.area = AREA_BARRA[b.d]; });
       set((s) => ({
+        ...(retiradas ? { mensaje: avisoRetiradas(retiradas) } : {}),
         secciones: { ...s.secciones, ...enGrupo(id, lista) }, pendiente: { ...s.pendiente, ...marcar(grupo(id), true) },
         historial: { ...s.historial, [id]: [...(s.historial[id] ?? []), sec].slice(-50) }, ocupado: false,
       }));
@@ -841,7 +854,7 @@ export const useMuroStore = create<EstadoMuro>((set, get) => {
     f(nueva);
     // Una pieza dibujada a mano se retira sola si desaparece la barra donde se apoyaba
     const retiradas = podarExtras(nueva);
-    if (retiradas) set({ mensaje: `Se retiraron ${retiradas} estribo(s) o grapa(s) porque ya no existe una barra donde se apoyaban.` });
+    if (retiradas) set({ mensaje: avisoRetiradas(retiradas) });
     nueva.barras.forEach((b, i) => { b.id = i + 1; b.area = AREA_BARRA[b.d]; });
     if (nueva.propiedades) {
       const As = nueva.barras.reduce((acc, b) => acc + (AREA_BARRA[b.d] ?? 0), 0);
@@ -864,7 +877,7 @@ export const useMuroStore = create<EstadoMuro>((set, get) => {
 
   return {
     ...DEL_MODELO, pestana: "pm",
-    reiniciar: () => { modelo++; set({ ...DEL_MODELO, ocupado: false }); },
+    reiniciar: () => { modelo++; sinProponer.clear(); set({ ...DEL_MODELO, ocupado: false }); },
     herramienta: "seleccion", modoLienzo: "conf",
     filtroFranja: "todos", subseccion: "todas", tipoFranja: "c", dBarraNueva: '5/8"', barraSel: [], zonaSel: null, panelSel: null,
     verificarZona: false, ocupado: false, mensaje: null,
@@ -1267,12 +1280,12 @@ export const useMuroStore = create<EstadoMuro>((set, get) => {
       const armado = { ...get().armado, ...(op ?? {}) };
       set({ armado, ocupado: true });
       try {
-        // Con cargas: diseño inicial (bordes, malla, estribos y grapas) sobre sus paños. Sin cargas: armado automático
+        // Con cargas: el armado que cumple flexocompresión sobre sus paños. Sin cargas: armado automático
         // de los paños de la sección dibujada o del pier de ETABS
         const previa = get().secciones[id];
-        const cargas = cargasDiseno(id), patron = patronDe(id);
+        const cargas = cargasDiseno(id);
         const r = previa && cargas.length
-          ? await backend.muroProponer(previa, materialesDe(id), cargas, { ...(get().opciones[patron] ?? OPCIONES_INICIALES), d_horizontal: null, s_horizontal: null }, armado)
+          ? await backend.muroProponer(previa, materialesDe(id), cargas, armado)
           : esDibujada(id) && previa
           ? await backend.muroSeccionLibre(previa.paneles.map((p) => ({ id: p.id, x1: p.x1, y1: p.y1, x2: p.x2, y2: p.y2, t: p.t })), armado, materialesDe(id), previa.nombre)
           : await backend.muroSeccion(id, armado, null, materialesDe(id));

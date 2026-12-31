@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from ..core.ramas import Rama, area_en_corte
 from .curvatura import MomentoCurvatura
 from .interaccion import SuperficieInteraccion
 from .materiales import MaterialesMuro
@@ -200,6 +201,54 @@ def filas_zona(barras: List[Any], p: Any) -> List[float]:
     return sorted({round(-(q.x - p.x1) * uy + (q.y - p.y1) * ux, 1) for q in barras})
 
 
+def ramas_a_mano(z: Any, p: Any, barras: List[Any], base_L: List[tuple[float, float]], ab: float,
+                 d_est: str) -> Dict[str, tuple[int, float, float]]:
+    """Lo que los estribos y grapas dibujados a mano (``z.extras``) agregan al corte más desfavorable de la zona: por dirección
+    ("b": ramas ∥ al espesor; "L": ∥ al largo), (ramas, área para el corte, área para el Ash).
+
+    Una pieza agrega solo si con ella ningún corte entre las barras extremas de la zona se queda con las ramas del armado
+    automático: un estribo entre dos columnas de barras vecinas cruza el espesor (2 ramas ∥ b), pero no el largo. Una grapa
+    inclinada cuenta en el eje al que más se aproxima: entera en el corte y por su proyección en el Ash, como en columnas.
+
+    ``base_L``: tramos (desde, hasta) de las ramas ∥ L automáticas, de sección ``ab``; las ∥ b cruzan todo el espesor."""
+    ux, uy = p.dir
+
+    def local(x: float, y: float) -> tuple[float, float]:
+        return (x - p.x1) * ux + (y - p.y1) * uy, -(x - p.x1) * uy + (y - p.y1) * ux
+    propias = [local(q.x, q.y) for q in barras if q.zona == z.id] or [local(q.x, q.y) for q in barras]
+
+    def barra(v: Any) -> tuple[float, float]:           # la pieza se apoya en la barra más cercana al punto guardado (app: cerca)
+        s, o = local(*(v or (0.0, 0.0)))
+        q = min(propias, key=lambda c: math.hypot(c[0] - s, c[1] - o), default=(s, o))
+        return q if math.hypot(q[0] - s, q[1] - o) < 2.0 else (s, o)
+    ramas: Dict[str, List[tuple[float, float, float, float]]] = {"b": [], "L": []}      # desde, hasta, área, área proyectada
+    for ex in getattr(z, "extras", None) or []:
+        (s0, o0), (s1, o1) = barra(ex.get("a")), barra(ex.get("b"))
+        a = area_barra(ex.get("d") or d_est)
+        ds, do = abs(s1 - s0), abs(o1 - o0)
+        en_L, en_b = (min(s0, s1), max(s0, s1)), (min(o0, o1), max(o0, o1))
+        if ex.get("tipo") == "E":
+            ramas["L"] += [(*en_L, a, a)] * 2
+            ramas["b"] += [(*en_b, a, a)] * 2
+        elif max(ds, do) > 1.0e-6:
+            por_b = do >= ds - 0.05                     # a 45°, ∥ b, aunque el redondeo o el giro del paño den una pizca más
+            ramas["b" if por_b else "L"].append((*(en_b if por_b else en_L), a, a * (do if por_b else ds) / math.hypot(ds, do)))
+    out: Dict[str, tuple[int, float, float]] = {}
+    for d, eje in (("L", 0), ("b", 1)):
+        cs = [c[eje] for c in propias]
+        if not ramas[d] or not cs:
+            out[d] = (0, 0.0, 0.0)
+            continue
+        lo, hi = min(cs), max(cs)
+        base = base_L if d == "L" else []
+
+        def suma(area: Any, area_base: float) -> float:
+            auto: List[Rama] = [(0.0, q0, q1, area_base) for q0, q1 in base]
+            return area_en_corte(auto + [(0.0, r[0], r[1], area(r)) for r in ramas[d]], lo, hi) - area_en_corte(auto, lo, hi)
+        out[d] = (round(suma(lambda r: 1.0, 1.0)), suma(lambda r: r[2], ab), suma(lambda r: r[3], ab))
+    return out
+
+
 RHO_V_CONFINAR = 0.01        # E.060 11.10.9 y 21.9.4.4: sobre esta cuantía la malla vertical se confina con grapas
 D_GRAPA_ALMA = '3/8"'        # grapa del alma (criterio fijo)
 
@@ -291,7 +340,8 @@ def verificar_transversal(z: Any, sec: SeccionMuro, mat: MaterialesMuro, factor_
 
     Lo colocado sigue disposicion_estribos (estribos encadenados de largo ≤ 2 veces su ancho y grapas donde hacen
     falta para hx) y, si la zona tiene una fila media de barras y sus caras quedan a más de 35 cm, una grapa a lo largo
-    por estribo que apoya esa fila. Con s = s_estribo:
+    por estribo que apoya esa fila. Las piezas dibujadas a mano suman lo que agregan al corte más desfavorable
+    (ramas_a_mano). Con s = s_estribo:
       - Ash ⊥ L (ramas paralelas a b: 2 por estribo + grapas) ≥ k·s·bc_L
       - Ash ⊥ b (ramas paralelas a L: 2 + grapas a lo largo)   ≥ k·s·bc_b,   k = máx(0.3(Ag/Ach − 1), 0.09)·f'c/fy
       - s ≤ mín(factor·db, b, 25) (criterio del proyecto: 8·db) y b ≥ 15 cm (E.060 21.9.7.2)
@@ -351,32 +401,15 @@ def verificar_transversal(z: Any, sec: SeccionMuro, mat: MaterialesMuro, factor_
     ramas_b = 2 * len(anillos) + len(grapas)          # paralelas a b: resisten ⊥ a L
     ramas_L = 2 + (1 if n_gl == len(anillos) and n_gl else 0)   # paralelas a L en cualquier corte: resisten ⊥ a b
     area_b, area_L = ramas_b * Ab_est, ramas_L * Ab_est
-    # Piezas dibujadas a mano: un estribo suma 2 ramas en cada dirección; una grapa, 1 rama a lo largo de la recta
-    # que une sus dos barras (paralela a b si las barras están a distinta profundidad, paralela a L si no)
-    n_extra_E = n_extra_G = 0
-    if p is not None:
-        ux, uy = p.dir
-        for ex in getattr(z, "extras", None) or []:
-            a_e = ex.get("a") or [0.0, 0.0]
-            b_e = ex.get("b") or [0.0, 0.0]
-            Ab_e = area_barra(ex.get("d") or d_est)
-            if ex.get("tipo") == "E":
-                n_extra_E += 1
-                ramas_b += 2
-                ramas_L += 2
-                area_b += 2 * Ab_e
-                area_L += 2 * Ab_e
-            else:
-                n_extra_G += 1
-                dx, dy = b_e[0] - a_e[0], b_e[1] - a_e[1]
-                d_L = abs(dx * ux + dy * uy)
-                d_b = abs(-dx * uy + dy * ux)
-                if d_b >= d_L:
-                    ramas_b += 1
-                    area_b += Ab_e
-                else:
-                    ramas_L += 1
-                    area_L += Ab_e
+    av_L = area_L                                     # área ∥ L para el corte (una grapa inclinada, entera)
+    extras = (getattr(z, "extras", None) or []) if p is not None else []
+    n_extra_E = sum(1 for ex in extras if ex.get("tipo") == "E")
+    n_extra_G = len(extras) - n_extra_E
+    if extras:
+        largas = [(cols[i], cols[j]) for i, j in anillos]
+        mas = ramas_a_mano(z, p, b_zona, largas * (3 if n_gl == len(anillos) and n_gl else 2), Ab_est, d_est)
+        ramas_b, area_b = ramas_b + mas["b"][0], area_b + mas["b"][2]
+        ramas_L, area_L, av_L = ramas_L + mas["L"][0], area_L + mas["L"][2], av_L + mas["L"][1]
     Ash_b, Ash_L = k * s * bc_L, k * s * bc_b
     # Largo del estribo más largo (entre ramas extremas, al eje del estribo) frente a su ancho
     largo = max((cols[j] - cols[i] for i, j in anillos), default=bc_L) + db + de
@@ -416,7 +449,7 @@ def verificar_transversal(z: Any, sec: SeccionMuro, mat: MaterialesMuro, factor_
     if traslape is not None:
         checks.append(_check("traslape de estribos", traslape, traslape_min, mayor=True))
     if rho_h > 0:
-        checks.append(_check("Av ∥ L / s corte (cm²/m)", 100.0 * area_L / s, 100.0 * rho_h * b, mayor=True))
+        checks.append(_check("Av ∥ L / s corte (cm²/m)", 100.0 * av_L / s, 100.0 * rho_h * b, mayor=True))
     return {
         "zona": z.id, "b": b, "L": round(L, 1), "estribo": d_est, "s_prov": round(s, 1),
         "s": max(5.0, math.floor(s_max / 2.5) * 2.5), "s_max": round(s_max, 1), "s_b3": round(b / 3.0, 1),
@@ -429,42 +462,13 @@ def verificar_transversal(z: Any, sec: SeccionMuro, mat: MaterialesMuro, factor_
     }
 
 
-def proponer_estribos(sec: SeccionMuro, mat: MaterialesMuro, factor_db: float = 8.0,
-                      rho_h: Optional[Dict[str, float]] = None) -> SeccionMuro:
-    """Estribos y grapas de cada zona de borde: de lo que cumple verificar_transversal (estribo Ø3/8" o Ø1/2",
-    s = 15, 12.5, 10 o 7.5 cm y grapas añadidas por Ash ⊥ L), lo más liviano en kg por metro de altura; a igual peso, la
-    mayor s. Con barras mayores que Ø1", estribo Ø1/2" (E.060 7.10.5.1). `rho_h`: cuantía horizontal que exige el corte
-    en cada paño (DisenoMuro.rho_h_requerido). Si nada cumple, s = 5 cm y, si aún falla, lo más cercano; la verificación
-    lo informa."""
-    rho_h = rho_h or {}
+def estribos_de_partida(sec: SeccionMuro) -> SeccionMuro:
+    """Estribos y grapas de cada borde acomodados a sus barras (disposicion_estribos), sin diseñarlos (criterio de Luis,
+    2026-12-30): Ø3/8", o Ø1/2" con barras mayores que Ø1" (E.060 7.10.5.1), a la separación de partida y sin más grapas que
+    las del apoyo lateral. El confinamiento y el corte los define quien diseña; la verificación los informa."""
     for z in sec.zonas:
-        r = rho_h.get(z.panel, 0.0)
-        db_max = max((diam_barra(q.d) for q in barras_pierna(z, sec)), default=diam_barra(z.d))
-        ds = ('3/8"', '1/2"') if db_max <= 2.6 else ('1/2"',)
-        z.n_estribos_cerrados, z.grapas_omitidas = 1, []
-
-        def buscar(separaciones: tuple) -> Optional[tuple]:
-            mejor = None
-            for d in ds:
-                for s_ in separaciones:
-                    for g in range(0, 13):
-                        z.d_estribo, z.s_estribo, z.n_grapas = d, s_, g
-                        v = verificar_transversal(z, sec, mat, factor_db, rho_h=r)
-                        if v["grapas"] - v["grapas_L"] < g:
-                            break                      # ya no caben más grapas
-                        if v["cumple"]:
-                            clave = (v["kg_m"], -s_)
-                            if mejor is None or clave < mejor[0]:
-                                mejor = (clave, d, s_, g)
-                            break                      # con más grapas solo pesa más
-            return mejor
-        mejor = buscar((15.0, 12.5, 10.0, 7.5)) or buscar((5.0,))
-        if mejor:
-            _, z.d_estribo, z.s_estribo, z.n_grapas = mejor
-        else:
-            z.d_estribo, z.n_grapas = ds[-1], 12
-            z.s_estribo = max(5.0, math.floor(verificar_transversal(z, sec, mat, factor_db, rho_h=r)["s_max"] / 2.5) * 2.5)
-            z.n_grapas = verificar_transversal(z, sec, mat, factor_db, rho_h=r)["grapas"]
+        if max((diam_barra(q.d) for q in barras_pierna(z, sec)), default=diam_barra(z.d)) > 2.6:
+            z.d_estribo = '1/2"'
     return sec
 
 
@@ -1081,96 +1085,48 @@ def armar_detallado(sec: SeccionMuro, arm: Optional[OpcionesArmado] = None) -> S
 
 
 def proponer_armado(sec: SeccionMuro, mat: MaterialesMuro, cargas: List[CargaMuro],
-                    op: OpcionesDisenoMuro | None = None, arm: Optional[OpcionesArmado] = None) -> SeccionMuro:
-    """Diseño inicial de la sección con sus cargas (todo se edita después):
-      1. Flexocompresión: de los bordes con Ø5/8" a Ø1 3/8" y largo base, +15, +30 o +45 cm, el de menor As que cumple
-         (D/C ≤ 1); si ninguno cumple, el de mayor As y el diseño lo informa.
-      2. Si se requieren elementos de borde, su largo llega a la longitud de confinamiento (21.9.7.4).
-      3. Malla horizontal de cada paño con la cuantía que exige el corte (ρh ≥ 0.25 %, s ≤ 3t, 40 cm); la vertical se
-         cierra si no da ρv mín (11.10.10.3).
-      4. Estribos y grapas de cada borde: lo más liviano que cumple confinamiento, hx y corte (proponer_estribos).
-      5. Paños con ρv > 0.01: grapas alternadas en el alma (11.10.9).
+                    arm: Optional[OpcionesArmado] = None) -> SeccionMuro:
+    """Armado de partida de la sección con sus cargas: solo flexocompresión (criterio de Luis, 2026-12-30: los elementos de
+    borde los diseña él). De los bordes con Ø5/8" a Ø1 3/8" y largo base, +15, +30 o +45 cm, el de menor As que cumple
+    (D/C ≤ 1); si ninguno cumple, el de mayor As y el diseño lo informa. La malla es la mínima (ρ ≥ 0.25 %, s ≤ 3t, 40 cm) y
+    los estribos, los de partida (estribos_de_partida). El largo por confinamiento, la malla por corte y el resto quedan para quien
+    diseña, y la verificación los informa.
     """
-    op = op or OpcionesDisenoMuro()
     arm = arm or OpcionesArmado()
-    base = max(arm.largo_de(p.t) for p in sec.paneles)
-    l_min, s_malla = arm.largo_borde or base, arm.s_malla
+    base = arm.largo_borde or max(arm.largo_de(p.t) for p in sec.paneles)
 
     def armado(d: str, largo: float) -> OpcionesArmado:
-        return replace(arm, d_borde=d, largo_borde=largo, s_malla=s_malla)
+        return replace(arm, d_borde=d, largo_borde=largo)
 
-    flexion: Dict[tuple, bool] = {}
+    flexion: Dict[Tuple[str, float], bool] = {}
     orden = list(cargas)      # la combinación que falló primero se revisa primero
 
     def cumple(d: str, largo: float) -> bool:
         # con el mismo Ø, un borde más largo (más barras) también cumple
-        if any(ok and k[0] == d and k[2] == s_malla and k[1] <= largo for k, ok in flexion.items()):
+        if any(ok and k[0] == d and k[1] <= largo for k, ok in flexion.items()):
             return True
-        if (d, largo, s_malla) not in flexion:
-            armar_detallado(sec, armado(d, largo))
-            sup = SuperficieInteraccion(sec, mat)
-            mala = next((c for c in orden if sup.dc(c.P, c.M2, c.M3, "reducido") > 1.0), None)
-            if mala is not None:
-                orden.remove(mala)
-                orden.insert(0, mala)
-            flexion[(d, largo, s_malla)] = mala is None
-        return flexion[(d, largo, s_malla)]
+        armar_detallado(sec, armado(d, largo))
+        sup = SuperficieInteraccion(sec, mat)
+        mala = next((c for c in orden if sup.excede(c.P, c.M2, c.M3)), None)
+        if mala is not None:
+            orden.remove(mala)
+            orden.insert(0, mala)
+        flexion[(d, largo)] = mala is None
+        return mala is None
 
-    for _ in range(6):        # el largo de confinamiento y la malla vertical dependen del armado anterior
-        cand = []
-        for d in DIAMETROS_BORDE:
-            for extra in (0.0, 15.0, 30.0, 45.0):
-                sec.armar(armado(d, l_min + extra))      # As aproximado (sin juntar columnas): solo para ordenar
-                cand.append((sum(q.area for q in sec.barras), d, l_min + extra))
-        cand.sort()
-        # bisección sobre As: el D/C baja al crecer el acero
-        lo, hi, elegido = 0, len(cand) - 1, cand[-1]
-        while lo <= hi:
-            m = (lo + hi) // 2
-            if cumple(cand[m][1], cand[m][2]):
-                elegido, hi = cand[m], m - 1
-            else:
-                lo = m + 1
-        armar_detallado(sec, armado(elegido[1], elegido[2]))
-        dis = DisenoMuro(sec, mat, cargas, op)
-        faltan = [q["l_conf"] for q in dis.bordes()["planos"] if not q["lb_cumple"]]
-        if faltan:
-            l_min = max(l_min, math.ceil(max(faltan) / 5.0) * 5.0)
-            continue
-        rho = poner_malla_h(dis)
-        # 21.9.7.6 g: con bordes requeridos, el borde se alarga hasta que el gancho de la malla horizontal desarrolle ldh
-        if any(q["requiere"] for q in dis.bordes()["planos"]):
-            falta = [a for a in dis.anclaje_horizontal() if not a["cumple"]]
-            if falta:
-                l_min = max(l_min, math.ceil(max(a["ldh"] + a["largo"] - a["disponible"] for a in falta) / 5.0) * 5.0)
-                continue
-        if all(f["cumple_v"] for f in dis.cuantias()["filas"]) or s_malla <= 10.0:
-            break
-        s_malla = max(10.0, s_malla - 2.5)
-    else:
-        rho = poner_malla_h(DisenoMuro(sec, mat, cargas, op))
-    # 11.10.9: la malla vertical con ρv > 0.01 se confina; de partida, grapas alternadas (7.10.5.3)
-    for f in DisenoMuro(sec, mat, cargas, op).cuantias()["filas"]:
-        p = next(q for q in sec.paneles if q.id == f["panel"])
-        if f["exige_grapas"] and p.grapas_alma == "ninguna":
-            p.grapas_alma = "alternadas"
-    return proponer_estribos(sec, mat, op.factor_db, rho)
-
-
-def poner_malla_h(dis: DisenoMuro) -> Dict[str, float]:
-    """Malla horizontal de cada paño con la cuantía que exige el corte; devuelve esas cuantías."""
-    rho = dis.rho_h_requerido()
-    for p in dis.sec.paneles:
-        p.d_malla_h, p.s_malla_h = malla_horizontal(rho.get(p.id, 0.0025), p.t, int(p.cortinas))
-    return rho
-
-
-def malla_horizontal(rho: float, t: float, cortinas: int) -> tuple[str, float]:
-    """Diámetro y separación (múltiplo de 2.5 cm, 10 cm ≤ s ≤ mín(3t, 40)) que dan la cuantía ρ: Ø3/8", luego Ø1/2" y
-    Ø5/8"."""
-    s_max = min(3.0 * t, 40.0)
-    for d in ('3/8"', '1/2"', '5/8"'):
-        s = math.floor(max(cortinas, 1) * area_barra(d) / (rho * t) / 2.5 + 1e-9) * 2.5
-        if s >= 10.0:
-            return d, min(s, s_max)
-    return '5/8"', 10.0
+    cand = []
+    for d in DIAMETROS_BORDE:
+        for extra in (0.0, 15.0, 30.0, 45.0):
+            sec.armar(armado(d, base + extra))      # As aproximado (sin juntar columnas): solo para ordenar
+            cand.append((sum(q.area for q in sec.barras), d, base + extra))
+    cand.sort()
+    # bisección sobre As: el D/C baja al crecer el acero
+    lo, hi, elegido = 0, len(cand) - 1, cand[-1]
+    while lo <= hi:
+        m = (lo + hi) // 2
+        if cumple(cand[m][1], cand[m][2]):
+            elegido, hi = cand[m], m - 1
+        else:
+            lo = m + 1
+    armar_detallado(sec, armado(elegido[1], elegido[2]))
+    return estribos_de_partida(sec)

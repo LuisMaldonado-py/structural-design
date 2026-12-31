@@ -22,6 +22,7 @@ por lo que el plano y el frontend muestran exactamente lo mismo.
 
 from __future__ import annotations
 
+import math
 import re
 
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -35,6 +36,8 @@ from .rotulos import Caja, LineaBarra, RotuloBarra, ubicar_rotulos_barras
 
 Punto = Tuple[float, float, float]
 ALA_SECCION, LOSA_SECCION = 0.25, 0.20   # m, alas y losa representativa en los cortes (las mismas de la vista)
+SEP_FILAS, SEP_LADO = 0.15, 1.2          # m libres entre vigas de un mismo plano: entre filas y lado a lado
+LARGO_GANCHO, SEP_GANCHO = 0.10, 0.016   # m, cada extremo del gancho del estribo y separación entre los dos
 
 
 def losas_seccion(s: Dict[str, Any]) -> Tuple[float, float]:
@@ -53,6 +56,21 @@ def contorno_con_losa(b: float, h: float, ti: float, td: float, ala: float = ALA
     der = [(b, h - td), (b + ala, h - td), (b + ala, h)] if td else [(b, h)]
     izq = [(-ala, h), (-ala, h - ti), (0.0, h - ti)] if ti else [(0.0, h)]
     return [(0.0, 0.0), (b, 0.0)] + der + izq
+
+
+def gancho_estribo(x0: float, y_sup: float, r: float, largo: float = LARGO_GANCHO,
+                   sep: float = SEP_GANCHO) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """Los dos extremos del gancho a 135° del estribo: líneas paralelas a 45° que nacen en su esquina redondeada superior
+    izquierda (x0, y_sup; radio r) y entran al núcleo. Como ``ganchoEstribo`` de lib/seccionDibujo.ts."""
+    c, m = math.sqrt(0.5), min(sep / 2.0, r)
+    ini = r - math.sqrt(r * r - m * m) * c          # sobre el arco de la esquina
+    salida = []
+    for q in (-1, 1):
+        dx, dy = ini + q * m * c, ini - q * m * c
+        salida.append(((x0 + dx, y_sup - dy), (x0 + dx + largo * c, y_sup - dy - largo * c)))
+    return salida
+
+
 # Solo en el plano: los elementos verticales (columnas/placas) se acortan para que sus límites queden cerca de las
 # cotas de bastones (la vista de la app no cambia). Las cotas horizontales y las secciones se corren igual.
 RECORTE_APOYO_SUP, RECORTE_APOYO_INF = 0.14, 0.16   # m
@@ -60,6 +78,19 @@ RECORTE_APOYO_SUP, RECORTE_APOYO_INF = 0.14, 0.16   # m
 
 SEP_SECCIONES_DERECHA = 0.45 # m de la elevación a la primera sección y entre secciones
 FILA_ESTRIBOS, AIRE_ESTRIBOS = 0.09, 0.10   # m entre filas de rótulos de estribos y entre los de dos tramos (app igual)
+
+
+def fondo_tramo(t: Dict[str, Any], x: float) -> float:
+    """Cota del fondo de un tramo (payload, m) en la abscisa x: inclinado en una cartela. App: engine/perfilViga.ts."""
+    p = t.get("perfil")
+    if not p:
+        return float(t["y_fondo"])
+    if x <= p[0][0]:
+        return float(t["y_tope"]) - p[0][1] / 100.0
+    for (x0, h0, _), (x1, h1, _) in zip(p, p[1:]):
+        if x <= x1:
+            return float(t["y_tope"]) - (h1 if x1 - x0 < 1e-9 else h0 + (h1 - h0) * (x - x0) / (x1 - x0)) / 100.0
+    return float(t["y_tope"]) - p[-1][1] / 100.0
 
 
 def titulo_viga(nombre: str, niveles: Sequence[str] = ()) -> str:
@@ -121,8 +152,10 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
         tramos = payload["tramos_render"]
         for ap in payload["apoyos_render"]:
             x0, x1 = ap["x_inicio"], ap["x_fin"]
-            vecinos = [t for t in tramos if abs(t["x_fin"] - x0) < 1e-6 or abs(t["x_inicio"] - x1) < 1e-6]
-            y_fondo = min(t["y_fondo"] for t in vecinos) if vecinos else 0.0
+            # Fondo junto a cada cara: el del tramo que llega por ese lado (tramos de distinto peralte o acartelados)
+            f_izq = next((fondo_tramo(t, x0) for t in tramos if abs(t["x_fin"] - x0) < 1e-6), None)
+            f_der = next((fondo_tramo(t, x1) for t in tramos if abs(t["x_inicio"] - x1) < 1e-6), None)
+            y_fondo = min((f for f in (f_izq, f_der) if f is not None), default=0.0)
             if ap.get("tipo") == "libre":
                 # Punta de un voladizo: la viga se cierra en su extremo (con viga de borde, en la cara exterior de esta)
                 xe = x0 if ap["apoyo_idx"] == 0 else x1
@@ -132,9 +165,7 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
                 continue   # viga de apoyo: va cortada con las vigas que cruzan (dibujar_vigas_cruzadas)
             sigue = ap.get("continua_arriba", True)
             y_sup = ap["y_tope"] if sigue else H
-            # Fondo junto a cada cara: el del tramo que llega por ese lado (tramos de distinto peralte)
-            f_izq = next((t["y_fondo"] for t in tramos if abs(t["x_fin"] - x0) < 1e-6), y_fondo)
-            f_der = next((t["y_fondo"] for t in tramos if abs(t["x_inicio"] - x1) < 1e-6), y_fondo)
+            f_izq, f_der = (y_fondo if f is None else f for f in (f_izq, f_der))
             for x, es_cara_ext, y_f in ((x0, ap["apoyo_idx"] == 0, f_izq), (x1, ap["apoyo_idx"] == len(payload["apoyos_render"]) - 1, f_der)):
                 if es_cara_ext:
                     self.linea(self.X(x), self.Y(ap["y_base"]), self.X(x), self.Y(y_sup), LAY_CONCRETO)
@@ -158,7 +189,10 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
             if x1 > x0 + 1e-6:
                 self.linea(self.X(x0), self.Y(H), self.X(x1), self.Y(H), LAY_CONCRETO)
         for t in payload["tramos_render"]:
-            self.linea(self.X(t["x_inicio"]), self.Y(t["y_fondo"]), self.X(t["x_fin"]), self.Y(t["y_fondo"]), LAY_CONCRETO)
+            if t.get("perfil"):
+                self.polilinea([[p[0], float(t["y_tope"]) - p[1] / 100.0] for p in t["perfil"]], LAY_CONCRETO)
+            else:
+                self.linea(self.X(t["x_inicio"]), self.Y(t["y_fondo"]), self.X(t["x_fin"]), self.Y(t["y_fondo"]), LAY_CONCRETO)
 
     def dibujar_vigas_cruzadas(self, payload: Dict[str, Any]) -> None:
         """Vigas perpendiculares cortadas por el plano: contorno con achurado, en T si hay losa."""
@@ -172,16 +206,16 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
         cruces = sorted((min(x for x, _ in c["contorno"]), max(x for x, _ in c["contorno"]))
                         for c in payload.get("vigas_cruzadas") or [])
         for t in payload["tramos_render"]:
-            y = 0.5 * (H + t["y_fondo"])
+            y = lambda q: 0.5 * (H + fondo_tramo(t, q))  # noqa: B023, E731
             x = t["x_inicio"]
             for x0, x1 in cruces:
                 if x1 <= t["x_inicio"] or x0 >= t["x_fin"]:
                     continue
                 if x0 > x:
-                    self.linea(self.X(x), self.Y(y), self.X(x0), self.Y(y), LAY_EJE, lt_scale=0.40)
+                    self.linea(self.X(x), self.Y(y(x)), self.X(x0), self.Y(y(x0)), LAY_EJE, lt_scale=0.40)
                 x = max(x, x1)
             if x < t["x_fin"]:
-                self.linea(self.X(x), self.Y(y), self.X(t["x_fin"]), self.Y(y), LAY_EJE, lt_scale=0.40)
+                self.linea(self.X(x), self.Y(y(x)), self.X(t["x_fin"]), self.Y(y(t["x_fin"])), LAY_EJE, lt_scale=0.40)
 
     def dibujar_barras(self, payload: Dict[str, Any]) -> None:
         """
@@ -306,26 +340,27 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
         se montaría sobre el del tramo vecino)."""
         y_est = self.y_rotulo_estribos(payload)
         for e, fila in zip(payload["estribos_render"], self.filas_rotulos_estribos(payload)):
-            for x in e["x_estribos"]:
-                self.linea_estribo(self.X(x), self.Y(e["y_inferior"]), self.Y(e["y_superior"]))
+            t = payload["tramos_render"][e["tramo_idx"]]
+            for x in e["x_estribos"]:            # en una cartela, cada uno con el alto de su sección
+                self.linea_estribo(self.X(x), self.Y(e["y_inferior"] + fondo_tramo(t, x) - t["y_fondo"]), self.Y(e["y_superior"]))
             if fila < 0:
                 continue
-            t = payload["tramos_render"][e["tramo_idx"]]
             xc = 0.5 * (t["x_inicio"] + t["x_fin"])
             dibujar_rotulo(self, ["1", ESTRIBO, self._texto_estribos(e)], self.X(xc), self.Y(y_est - FILA_ESTRIBOS * fila),
                            LAY_TEXTO_GEN, H_TXT_ACERO, "centro")
         self.dibujar_estribos_apoyos(payload)
         self.dibujar_piel(payload)
         for s in payload.get("suspensiones") or []:     # estribos de suspensión (su rectángulo va con los rótulos)
+            t = payload["tramos_render"][s["tramo_idx"]]
             for x in s["x_estribos"]:
-                self.linea_estribo(self.X(x), self.Y(s["y_inferior"]), self.Y(s["y_superior"]))
+                self.linea_estribo(self.X(x), self.Y(s["y_inferior"] + fondo_tramo(t, x) - t["y_fondo"]), self.Y(s["y_superior"]))
 
     def dibujar_piel(self, payload: Dict[str, Any]) -> None:
         """Acero de piel de cada tramo (app: lib/pielViga.ts): sus líneas en la capa del acero. Su rótulo lo acomoda
         dibujar_barras junto con los de bastones."""
         for q in payload.get("piel_render") or []:
-            for y in q["ys"]:
-                self.polilinea([[q["x_inicio"], y], [q["x_fin"], y]], LAY_ACERO)
+            for y, (x0, x1) in zip(q["ys"], q.get("rangos") or [(q["x_inicio"], q["x_fin"])] * len(q["ys"])):
+                self.polilinea([[x0, y], [x1, y]], LAY_ACERO)
 
     def dibujar_estribos_apoyos(self, payload: Dict[str, Any]) -> None:
         """Estribos de la viga dentro de las placas de apoyo largas (app: lib/estribosApoyo.ts), con su rótulo en dos
@@ -404,8 +439,8 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
             self.polilinea_cerrada([P(ex0 + r, ey0), P(ex1 - r, ey0), P(ex1, ey0 + r), P(ex1, ey1 - r),
                                     P(ex1 - r, ey1), P(ex0 + r, ey1), P(ex0, ey1 - r), P(ex0, ey0 + r)],
                                    LAY_ACERO, arcos=(1, 3, 5, 7))
-            for seg in s["gancho_estribo"]:
-                (a, b), (c, d) = P(*seg[0]), P(*seg[1])
+            for ini, fin in gancho_estribo(ex0, ey1, r):
+                (a, b), (c, d) = P(*ini), P(*fin)
                 self.linea(a, b, c, d, LAY_ACERO)
             for v in s["varillas"]:
                 cx, cy = P(v["x"], v["y"])
@@ -453,14 +488,13 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
             return {"generado": False, "cancelado": True, "entidades_creadas": 0, "mensaje": "Operación cancelada por el usuario."}
         return self._dibujar(payload, float(punto[0]), float(punto[1]))
 
-    def dibujar_planos_continuos(self, payloads: Sequence[Dict[str, Any]], punto: Optional[Punto] = None,
-                                 separacion: float = 1.2) -> Dict[str, Any]:
+    def dibujar_planos_continuos(self, payloads: Sequence[Dict[str, Any]], punto: Optional[Punto] = None) -> Dict[str, Any]:
         """
         Varias vigas (todos los ejes) en una sola acción: un solo clic, un solo DXF en memoria y una sola importación.
-        Las vigas van en filas hacia abajo desde el punto (las cortas lado a lado), con ``separacion`` metros libres.
+        Las vigas van en filas hacia abajo desde el punto (las cortas lado a lado).
         """
         def dibujar(x: float, y: float) -> Dict[str, Any]:
-            return self._dibujar_varias(payloads, x, y, separacion)
+            return self._dibujar_varias(payloads, x, y)
         estado = self.insertar_plano(dibujar, punto, f"Seleccione el punto de inserción de las {len(payloads)} vigas (esquina superior izquierda):")
         return estado if estado.get("generado") else {**estado, "vigas": 0}
 
@@ -478,14 +512,14 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
         abajo = -(self.y_titulo(pl) - 0.30)
         return ancho, arriba, abajo
 
-    def _dibujar_varias(self, payloads: Sequence[Dict[str, Any]], x: float, y: float, separacion: float) -> Dict[str, Any]:
-        """Vigas en filas hacia abajo, con ``separacion`` libre entre filas: las cortas van lado a lado mientras quepan
+    def _dibujar_varias(self, payloads: Sequence[Dict[str, Any]], x: float, y: float) -> Dict[str, Any]:
+        """Vigas en filas hacia abajo, con SEP_FILAS libre entre filas: las cortas van lado a lado mientras quepan
         en el ancho de la más larga, separadas por una línea vertical, como los planos de detalle."""
         medidas = [self._medidas_dibujo(pl) for pl in payloads]
         ancho_max = max((m[0] for m in medidas), default=0.0)
         filas: List[List[int]] = []
         for k, (w, _, _) in enumerate(medidas):
-            if filas and sum(medidas[i][0] + separacion for i in filas[-1]) + w <= ancho_max + 1e-6:
+            if filas and sum(medidas[i][0] + SEP_LADO for i in filas[-1]) + w <= ancho_max + 1e-6:
                 filas[-1].append(k)
             else:
                 filas.append([k])
@@ -496,15 +530,15 @@ class GeneradorPlanoContinuoAutoCAD(GeneradorPlanoAutoCAD):
             xi = x
             for j, k in enumerate(fila):
                 if j:                                       # línea que separa las vigas de una fila
-                    self.linea(xi - separacion / 2, yi, xi - separacion / 2, yi - arriba - abajo, LAY_TEXTO_GEN)
+                    self.linea(xi - SEP_LADO / 2, yi, xi - SEP_LADO / 2, yi - arriba - abajo, LAY_TEXTO_GEN)
                 n += int(self._dibujar(payloads[k], xi, yi - arriba)["entidades_creadas"])
-                xi += medidas[k][0] + separacion
-            yi -= arriba + abajo + separacion
+                xi += medidas[k][0] + SEP_LADO
+            yi -= arriba + abajo + SEP_FILAS
         return {"generado": True, "vigas": len(payloads), "filas": len(filas), "entidades_dibujadas": n}
 
-    def generar_dxf_varias(self, payloads: Sequence[Dict[str, Any]], separacion: float = 1.2) -> DocumentoDXF:
+    def generar_dxf_varias(self, payloads: Sequence[Dict[str, Any]]) -> DocumentoDXF:
         dxf = self.nuevo_dxf()
-        self._dibujar_varias(payloads, 0.0, 0.0, separacion)
+        self._dibujar_varias(payloads, 0.0, 0.0)
         return dxf
 
     def generar_dxf(self, payload: Dict[str, Any]) -> DocumentoDXF:

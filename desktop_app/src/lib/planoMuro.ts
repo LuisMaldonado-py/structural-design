@@ -25,7 +25,7 @@ import { anchoRotulo, componerRotulo, partesEstribos, rotuloEnPlano, type CajaRo
 export type MaterialRelleno = "concreto" | "ladrillo" | "sobrecimiento" | "cimiento";
 export type CapaPlano = "concreto" | "acero" | "cotas" | "texto_cotas" | "rotulos" | "titulos" | "estribos" | "eje" | "terreno" | "cuadro"
   | "ejes_planta" | "columnas_planta" | "vigas_planta" | "nombres_vigas" | "nervaduras" | "zapatas" | "vigas_cimentacion" | "texto_cimentacion"
-  | "albanileria" | "acero_planta";
+  | "albanileria" | "acero_planta" | "borde_hoja";
 /** Qué es cada trazo: solo la vista lo usa para dar el color de las secciones de la app; el plano va por capas. */
 export type RolTrazo = "contorno" | "limite" | "estribo" | "estriboComp" | "grapa" | "horizontal" | "guia" | "simbolo" | "barra";
 
@@ -43,7 +43,9 @@ export interface TrazoPlano { capa: CapaPlano; rol: RolTrazo; puntos: P2[]; cerr
 export interface BarraPlano { c: P2; r: number; color?: ColorPlano }
 /** «centro»: x al centro e y al medio del texto; «izq» / «der»: x al borde izquierdo / derecho e y en la línea base. */
 export interface TextoPlano {
-  capa: CapaPlano; texto: string; p: P2; altura: "titulo" | "subtitulo" | "texto" | "acero"; alinear: "centro" | "izq" | "der"; giro?: number; color?: ColorPlano;
+  capa: CapaPlano; texto: string; p: P2; altura: "titulo" | "subtitulo" | "texto" | "acero" | "exponente"; alinear: "centro" | "izq" | "der"; giro?: number; color?: ColorPlano;
+  /** Membrete de la lámina: en Arial, con mayúsculas de altura `h` (m). */
+  fuente?: "arial"; h?: number;
   /** Subrayado (%%U en AutoCAD): títulos de vigas y «SECCIÓN-A». */
   subrayado?: boolean;
   /** Título, acero total o f'c de la pieza: en el cuadro de placas no se dibuja (lo dan la fila NIVEL, la columna f'c y
@@ -100,6 +102,9 @@ export interface PlanoMuro {
   ficha?: { label: string; nivel: string; fc: number; cuerpo: [number, number, number, number] };
 }
 
+/** Detalle típico o especificación (motor/detalles): su plano es el que se inserta en AutoCAD como un bloque. */
+export interface DetalleTipico { clave: string; nombre: string; categoria: string; plano: PlanoMuro }
+
 /** Alturas de texto por defecto del plano (m), las del motor (H_TXT_TITULO, H_TXT_GEN, H_TXT_DIM). */
 export const H_TITULO = 0.095, H_TEXTO = 0.045, H_COTA = 0.045;
 /** «SECCIÓN-A» de los cortes de vigas: 1.4 veces el texto (motor: H_TXT_GEN * 1.4). */
@@ -107,7 +112,7 @@ export const H_SUBTITULO = 0.063;
 /** Rótulos de acero y estribos, datos de diseño (zapatas) y cotas de los elementos: 3/4 del texto (motor: H_TXT_ACERO). */
 export const H_ACERO = 0.034;
 /** Altura de cada tipo de texto (m, a escala 1). */
-export const ALTURA_TEXTO: Record<TextoPlano["altura"], number> = { titulo: H_TITULO, subtitulo: H_SUBTITULO, texto: H_TEXTO, acero: H_ACERO };
+export const ALTURA_TEXTO: Record<TextoPlano["altura"], number> = { titulo: H_TITULO, subtitulo: H_SUBTITULO, texto: H_TEXTO, acero: H_ACERO, exponente: H_TEXTO * 0.55 };
 /** Altura del texto de una cota (m, a escala 1). */
 export const alturaCota = (c: Pick<CotaPlano, "detalle">): number => (c.detalle ? H_ACERO : H_COTA);
 /** Marca oblicua de las cotas (m): ArrowheadSize del motor. */

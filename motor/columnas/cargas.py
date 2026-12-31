@@ -34,6 +34,8 @@ class CargasServicio:
     SX: Fuerzas = field(default_factory=Fuerzas)
     SY: Fuerzas = field(default_factory=Fuerzas)
     SZ: Fuerzas | None = None       # sismo vertical, opcional
+    # Columna girada 90° en planta (su eje local 2 va con Y global): SX actúa según el eje 3 y SY, según el 2
+    cruzados: bool = False
 
     @classmethod
     def desde_tabla(cls, filas: dict[str, tuple[float, float, float, float, float]]) -> "CargasServicio":
@@ -51,10 +53,14 @@ class CargasServicio:
 @dataclass
 class Combinacion:
     nombre: str
-    direccion: str          # "X" (sismo SX) o "Y" (sismo SY)
+    direccion: str          # eje local en que actúa el sismo: "X" (2: V2 y M33) o "Y" (3: V3 y M22)
     f: Fuerzas              # fuerzas amplificadas
     f25: Fuerzas            # misma combinación con 2.5·S (Art. 21.4.3)
     sismica: bool
+    sismo: str = ""         # sismo que lleva: "X" (SX) o "Y" (SY); el de su dirección, salvo en una columna girada 90°
+
+    def __post_init__(self) -> None:
+        self.sismo = self.sismo or self.direccion
 
     @property
     def Pu(self) -> float:
@@ -79,21 +85,22 @@ class Combinacion:
 
     @property
     def etiqueta(self) -> str:
-        return f"{self.nombre} ({self.direccion}-{self.direccion})"
+        return f"{self.nombre} ({self.sismo}-{self.sismo})"
 
 
 def combinaciones(c: CargasServicio, tabla=COMBINACIONES_E060) -> list[Combinacion]:
-    """Combinaciones por dirección: primero las de X-X, luego las de Y-Y.
+    """Combinaciones por sismo: primero las de SX, luego las de SY, cada una con el eje local en que actúa.
 
     Con sismo vertical, cada combinación con sismo se desdobla: el vertical se suma y se resta.
     En la combinación con 2.5·S solo se amplifica el sismo horizontal.
     """
     out = []
-    for direccion, S in (("X", c.SX), ("Y", c.SY)):
+    for sismo, S in (("X", c.SX), ("Y", c.SY)):
+        direccion = {"X": "Y", "Y": "X"}[sismo] if c.cruzados else sismo
         for nombre, fcm, fcv, fcs in tabla:
             base = fcm * c.CM + fcv * c.CV
             variantes = [(f"{nombre} + CSV", c.SZ), (f"{nombre} - CSV", -1.0 * c.SZ)] if fcs and c.SZ else [(nombre, Fuerzas())]
             for nom, sz in variantes:
                 out.append(Combinacion(nom, direccion, base + fcs * S + sz,
-                                       base + (FACTOR_AMPLIFICACION_SISMO * fcs) * S + sz, fcs != 0))
+                                       base + (FACTOR_AMPLIFICACION_SISMO * fcs) * S + sz, fcs != 0, sismo))
     return out

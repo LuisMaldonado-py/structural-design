@@ -1,37 +1,20 @@
-// Ventana flotante de un editor de sección (placas): se abre junto a lo que se edita —al lado del clic que la abrió,
-// del lado que tenga sitio, sin taparlo— y se arrastra a cualquier parte de la ventana. Sin un clic reciente dentro del
-// editor (p. ej. al cambiar de herramienta con el teclado), se abre en la zona libre del anfitrión.
-import { createContext, useContext, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+// Ventana flotante de un editor de sección (placas): siempre entera a la vista y arrastrable a cualquier parte. Se abre
+// siempre en el mismo lugar, arriba del panel de la derecha y junto a la sección: no tapa el dibujo ni sus botones.
+import { createContext, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-/** Contenedor de las ventanas flotantes (toda la ventana del editor) y la zona donde se abren (el panel libre). */
-export interface Anfitrion { el: HTMLElement; zona: () => { x: number; y: number; w: number; h: number } }
+/** Contenedor de las ventanas flotantes (toda la ventana del editor) y el panel de la derecha donde se abren, o null si
+ *  está plegado. */
+export interface Anfitrion { el: HTMLElement; zona: () => { x: number; y: number; w: number } | null }
 export const HostFlotantes = createContext<Anfitrion | null>(null);
 
 const MARGEN = 10;
-/** Separación entre el clic y la ventana (px): la ventana queda al lado de lo que se edita, no encima. */
-const SEPARACION = 18;
-
-/** Alto supuesto de una ventana al abrirse (aún sin medir), para elegir un lado donde quepa entera. */
-const ALTO_ESTIMADO = 200;
-
-// Último clic en la app (coordenadas de pantalla) y la caja del elemento dibujado que se tocó: la ventana que se abre por
-// ese clic se ubica junto a él, por fuera de su caja (sin taparlo)
-let ultimoClic: { x: number; y: number; t: number; caja: DOMRect | null } | null = null;
-if (typeof window !== "undefined") {
-  window.addEventListener("pointerdown", (e) => {
-    const el = e.target instanceof SVGGraphicsElement && !(e.target instanceof SVGSVGElement) ? e.target : null;
-    ultimoClic = { x: e.clientX, y: e.clientY, t: performance.now(), caja: el ? el.getBoundingClientRect() : null };
-  }, true);
-}
 const INTERACTIVO = "input, select, textarea, button, label, a, [data-no-arrastre]";
 
-export function Flotante({ children, className = "", ancho, lado = "izq", fila = 0, onClick }: {
+export function Flotante({ children, className = "", ancho, lado = "izq", onClick }: {
   children: ReactNode; className?: string; ancho: number;
-  /** Esquina inicial de la zona libre: izquierda o derecha. */
+  /** Sin anfitrión: esquina inicial del lienzo. */
   lado?: "izq" | "der";
-  /** Para que dos ventanas abiertas a la vez no se monten: la segunda baja un poco. */
-  fila?: number;
   onClick?: (e: React.MouseEvent) => void;
 }) {
   const host = useContext(HostFlotantes);
@@ -39,40 +22,50 @@ export function Flotante({ children, className = "", ancho, lado = "izq", fila =
   const arrastre = useRef<{ x0: number; y0: number; px: number; py: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
-  // Posición inicial: junto al clic que la abrió (a su derecha si cabe, si no a su izquierda, dentro del editor); sin clic
-  // reciente dentro del editor, en la zona libre (sin anfitrión, sobre el lienzo bajo su cinta)
   const calcular = (): { x: number; y: number } => {
-    const caja = host?.el.getBoundingClientRect();
-    const c = ultimoClic;
-    if (host && caja && c && performance.now() - c.t < 1500 && c.x >= caja.left && c.x <= caja.right && c.y >= caja.top && c.y <= caja.bottom) {
-      const W = caja.width, H = caja.height, alto = ALTO_ESTIMADO;
-      const cabe = (x: number, y: number) => x >= MARGEN && x + ancho <= W - MARGEN && y >= MARGEN && y + alto <= H - MARGEN;
-      const enY = (y: number) => Math.min(Math.max(MARGEN, y + fila * 36), Math.max(MARGEN, H - alto - MARGEN));
-      const enX = (x: number) => Math.min(Math.max(MARGEN, x), Math.max(MARGEN, W - ancho - MARGEN));
-      // Por fuera de la caja del elemento tocado (si es un elemento acotado, no todo el dibujo), el primer lado donde la
-      // ventana entra entera: un elemento horizontal (paño en planta) primero arriba y abajo (las cotas van abajo), uno
-      // vertical primero a la derecha y a la izquierda; la ventana se alinea con el clic a lo largo del elemento
-      const e = c.caja;
-      if (e && e.width > 0 && e.width * e.height < 0.5 * W * H) {
-        const l = e.left - caja.left, r = e.right - caja.left, t = e.top - caja.top, b = e.bottom - caja.top;
-        const cx = enX(c.x - caja.left - ancho / 2), cy = c.y - caja.top - 14;
-        const arriba: [number, number] = [cx, t - SEPARACION - alto], abajo: [number, number] = [cx, b + SEPARACION];
-        const der: [number, number] = [r + SEPARACION, cy], izq: [number, number] = [l - SEPARACION - ancho, cy];
-        const lados = e.width >= e.height ? [arriba, abajo, der, izq] : [der, izq, arriba, abajo];
-        const ok = lados.find(([x, y]) => cabe(x, y));
-        if (ok) return { x: ok[0], y: enY(ok[1]) };
-      }
-      // Sin caja útil: al lado del clic
-      const cx = c.x - caja.left, cy = c.y - caja.top;
-      return { x: enX(cx + SEPARACION + ancho <= W - MARGEN ? cx + SEPARACION : cx - SEPARACION - ancho), y: enY(cy - 14) };
+    if (host) {
+      const z = host.zona();                                // plegado o muy angosto: a la derecha del editor
+      return z && z.w >= ancho + 2 * MARGEN ? { x: z.x + 2 * MARGEN, y: z.y + MARGEN }
+        : { x: Math.max(MARGEN, host.el.clientWidth - ancho - MARGEN), y: 40 };
     }
-    const z = host?.zona() ?? { x: 0, y: 34, w: (ref.current?.offsetParent as HTMLElement | null)?.clientWidth ?? 0, h: 0 };
-    return { x: lado === "der" && z.w ? z.x + Math.max(MARGEN, z.w - ancho - MARGEN) : z.x + MARGEN, y: z.y + MARGEN + fila * 36 };
+    // Sin anfitrión, sobre el lienzo bajo su cinta
+    const w = (ref.current?.offsetParent as HTMLElement | null)?.clientWidth ?? 0;
+    return { x: lado === "der" && w ? Math.max(MARGEN, w - ancho - MARGEN) : MARGEN, y: 34 + MARGEN };
   };
   // Se fija al abrir: un clic dentro de la ventana o en el dibujo no la mueve (solo arrastrarla)
+  const movida = useRef(false);
   const fija = useRef<{ x: number; y: number } | null>(null);
   if (host && !fija.current) fija.current = calcular();
   const inicial = (): { x: number; y: number } => fija.current ?? calcular();
+  // Si no cabe hacia abajo (o crece), sube lo justo para no cortarse
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!host || !el) return;
+    // Con otra ventana ya abierta ahí, debajo de ella o, si no cabe, a su lado
+    const f = fija.current!, otras = [...host.el.children].filter((o): o is HTMLElement => o !== el && o instanceof HTMLElement);
+    const tapada = otras.find((o) => o.offsetLeft < f.x + ancho && o.offsetLeft + o.offsetWidth > f.x && o.offsetTop < f.y + el.offsetHeight && o.offsetTop + o.offsetHeight > f.y);
+    if (tapada) {
+      const y = tapada.offsetTop + tapada.offsetHeight + MARGEN, x = tapada.offsetLeft + tapada.offsetWidth + MARGEN;
+      fija.current = y + el.offsetHeight <= host.el.clientHeight - MARGEN || x + ancho > host.el.clientWidth ? { x: f.x, y } : { x, y: f.y };
+    }
+    const dentro = () => setPos((q) => {
+      const p = q ?? fija.current!, y = Math.max(MARGEN, Math.min(p.y, host.el.clientHeight - el.offsetHeight - MARGEN));
+      return q && y === q.y ? q : { x: p.x, y };
+    });
+    dentro();
+    const ro = new ResizeObserver(dentro);
+    ro.observe(el);
+    // El editor cambió de tamaño (se maximizó al abrirlo): si no la movieron, la ventana vuelve al panel de la derecha
+    let ancho0 = host.el.clientWidth;
+    const rh = new ResizeObserver(() => {
+      if (host.el.clientWidth === ancho0) return;
+      ancho0 = host.el.clientWidth;
+      if (!movida.current) { const c = calcular(); fija.current = { x: c.x, y: fija.current?.y ?? c.y }; setPos(fija.current); }
+      dentro();
+    });
+    rh.observe(host.el);
+    return () => { ro.disconnect(); rh.disconnect(); };
+  }, [host]);   // eslint-disable-line react-hooks/exhaustive-deps
   const down = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || (e.target as Element).closest(INTERACTIVO)) return;
     const p = pos ?? inicial();
@@ -83,6 +76,7 @@ export function Flotante({ children, className = "", ancho, lado = "izq", fila =
   const move = (e: PointerEvent<HTMLDivElement>) => {
     const a = arrastre.current;
     if (!a) return;
+    movida.current = true;
     const padre = ref.current?.offsetParent as HTMLElement | null, el = ref.current;
     const maxX = padre && el ? padre.clientWidth - el.offsetWidth : Infinity, maxY = padre && el ? padre.clientHeight - 24 : Infinity;
     setPos({ x: Math.min(Math.max(0, a.px + e.clientX - a.x0), Math.max(0, maxX)), y: Math.min(Math.max(0, a.py + e.clientY - a.y0), Math.max(0, maxY)) });
@@ -90,10 +84,10 @@ export function Flotante({ children, className = "", ancho, lado = "izq", fila =
   const up = () => { arrastre.current = null; };
 
   const p = pos ?? inicial();
-  const estilo: CSSProperties = { left: p.x, top: p.y, width: ancho };
+  const estilo: CSSProperties = { left: p.x, top: p.y, width: ancho, ...(host ? { maxHeight: `calc(100% - ${2 * MARGEN}px)`, overflowY: "auto" } : {}) };
   const ventana = (
     <div ref={ref} style={estilo} onPointerDown={down} onPointerMove={move} onPointerUp={up} onClick={onClick}
-         className={`pointer-events-auto absolute z-20 cursor-move rounded-[4px] border border-[var(--sb-border)] bg-[var(--sb-bg)] p-2 shadow-lg ${className}`}>
+         className={`sb-scroll pointer-events-auto absolute z-20 cursor-move rounded-[4px] border border-[var(--sb-border)] bg-[var(--sb-bg)] p-2 shadow-lg ${className}`}>
       {children}
     </div>
   );

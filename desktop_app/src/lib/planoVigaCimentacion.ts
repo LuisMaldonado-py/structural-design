@@ -185,9 +185,8 @@ export function seccionVigaCim(a: ArmadoPlano, x: number, b: number, hb: number,
   }));
   a.barras_despiece.filter((q) => q.tipo === "LATERAL").forEach((q) => [ex0 + dE / 2 + 0.0048, ex1 - dE / 2 - 0.0048].forEach((xv) =>
     varillas.push({ x: xv, y: q.y_real, r: diametroCm(q.diametro) / 200, diametro: q.diametro, id_barra: "", tipo: "", capa: 1, cara: "lateral" } as SeccionTransversal["varillas"][number])));
-  const g = 0.0425;
   return { id_corte: 0, label: "", tramo_idx: 0, posicion: "centro", x_local: 0, x_global: x, b, h: hb, contorno: [[0, 0], [b, 0], [b, hb], [0, hb]],
-    estribo: [[ex0, ey0], [ex1, ey0], [ex1, ey1], [ex0, ey1], [ex0, ey0]], gancho_estribo: [[[ex0, ey1], [ex0 + g, ey1 - g]]], varillas,
+    estribo: [[ex0, ey0], [ex1, ey0], [ex1, ey1], [ex0, ey1], [ex0, ey0]], varillas,
     texto_superior: textos.sup.join(" + "), texto_inferior: textos.inf.join(" + "), texto_estribo: 'Ø3/8"', texto_piel: "" };
 }
 

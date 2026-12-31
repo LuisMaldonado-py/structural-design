@@ -92,13 +92,14 @@ def barras_apoyadas(sec: Seccion, elementos: list[ElementoTransversal], tol: flo
     for e in elementos:
         if e.tipo == TipoElemento.ZUNCHO:
             return {b.numero for b in sec.barras}
-        if e.tipo == TipoElemento.GRAPA:
+        propios = getattr(e, "apoyos", None)          # pieza de una sección dibujada: puntos en vez de barras
+        if e.tipo == TipoElemento.GRAPA and propios is None:
             out |= {e.i, e.j}
             continue
         vertices = [(float(x), float(y)) for x, y in e.vertices(sec)]
         if e.tipo == TipoElemento.ESTRIBO:
             estribos.append(vertices)
-        for x, y in vertices:
+        for x, y in propios() if propios is not None else vertices:
             b = sec.barra_cercana(x, y)
             if math.hypot(b.x - x, b.y - y) < tol:
                 out.add(b.numero)

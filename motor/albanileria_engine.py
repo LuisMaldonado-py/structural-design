@@ -153,9 +153,11 @@ def _columnas(modeladas: List[ColumnaConfinamiento], origen: P2, u: P2, L: float
     def nueva(s: float) -> ColumnaConfinamiento:
         return ColumnaConfinamiento(s, False, clave=clave_de(origen[0] + u[0] * s, origen[1] + u[1] * s))
     cols = sorted(modeladas, key=lambda c: c.s)
-    if not cols or cols[0].s > 0.30:
+    # Una columna larga (> 60 cm) tiene su centro lejos del extremo, pero su cara está en él: no lleva otra delante
+    lejos = lambda s, c: s > 0.30 and s - c.D / 200 > 0.05
+    if not cols or lejos(cols[0].s, cols[0]):
         cols.insert(0, nueva(0.0))
-    if cols[-1].s < L - 0.30:
+    if lejos(L - cols[-1].s, cols[-1]):
         cols.append(nueva(L))
     if Nc >= 2 and Nc != len(cols):                                # fijado a mano: columnas equidistantes
         cols = [nueva(L * i / (Nc - 1)) for i in range(Nc)]

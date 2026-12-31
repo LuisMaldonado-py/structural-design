@@ -19,6 +19,7 @@ import type { CapaCad, EstilosCad } from "../../types/beamDTO";
 import { CAPAS_DE_MODO, CLAVE_FORMATOS, ESTILOS_DEFECTO, FORMATO_BASE, PREFIJO_FORMATO, aciHex, leerFormatos } from "../../lib/estiloAutocad";
 
 export { ESTILOS_DEFECTO, aciHex };
+import { PanelDetalles } from "./PanelDetalles";
 import { VentanaModal } from "./VentanaModal";
 
 const PREFIJO = PREFIJO_FORMATO;
@@ -143,7 +144,13 @@ async function exportarEscaleras(destino: "autocad" | "archivo", estilos: Estilo
   b.setMensaje(ruta ? `Detalle de escaleras guardado: ${ruta}` : "Guardado cancelado.");
 }
 
-export function ModalExportarDxf() {
+/** Lo que la ventana lleva a AutoCAD: el plano de los elementos diseñados o un detalle típico. */
+const PESTANAS = [{ id: "elementos", titulo: "Elementos" }, { id: "detalles", titulo: "Detalles típicos" }] as const;
+
+/** `sinElementos`: el modo activo no tiene un plano que dibujar; solo quedan los detalles típicos. */
+export function ModalExportarDxf({ sinElementos }: { sinElementos?: boolean }) {
+  const [pestana, setPestana] = useState<(typeof PESTANAS)[number]["id"]>(sinElementos ? "detalles" : "elementos");
+  const [pieDetalles, setPieDetalles] = useState<HTMLDivElement | null>(null);
   const cerrar = useBeamStore((s) => s.cerrarModal);
   const enviarAutocad = useBeamStore((s) => s.enviarAutocad);
   const [formatos, setFormatos] = useState(leerFormatos);
@@ -248,8 +255,9 @@ export function ModalExportarDxf() {
       return (c.columnaActiva && c.disenos[c.columnaActiva]?.nivel) || b.nivel;
     })();
     // El plano se arma con los resultados del motor: lo editado sin «Calcular» se recalcula antes de dibujar
-    if (Object.values(useColumnStore.getState().pendiente).some(Boolean)) {
-      b.setMensaje("Recalculando las columnas con el armado editado antes de dibujar…");
+    const editadas = Object.values(useColumnStore.getState().pendiente).some(Boolean);
+    if (editadas || useColumnStore.getState().ocupado) {
+      if (editadas) b.setMensaje("Recalculando las columnas con el armado editado antes de dibujar…");
       try {
         await useColumnStore.getState().calcularPendientes();
       } catch (err) {
@@ -293,8 +301,17 @@ export function ModalExportarDxf() {
     }
   };
   return (
-    <VentanaModal titulo="Plano en AutoCAD" ancho={700} alto={Math.min(560, 252 + 23 * delModo.length)} onCerrar={cerrar}
-                  pie={<>
+    <VentanaModal titulo="Plano en AutoCAD" ancho={980} alto={640} onCerrar={cerrar} redimensionable
+                  barra={
+                    <div className="flex h-[24px] shrink-0 items-end gap-[2px] border-b border-[var(--sb-border)] bg-[var(--sb-panel)] pl-2 text-[11px]">
+                      {PESTANAS.map((q) => (
+                        <button key={q.id} type="button" disabled={q.id === "elementos" && sinElementos} onClick={() => setPestana(q.id)}
+                                className={`h-[21px] shrink-0 rounded-t-[3px] border border-b-0 px-2.5 disabled:opacity-45 ${pestana === q.id ? "border-[var(--sb-border)] bg-[var(--sb-bg)]" : "border-transparent text-[var(--sb-text-dim)] enabled:hover:bg-[var(--sb-hover-ui)]"}`}>
+                          {q.titulo}
+                        </button>
+                      ))}
+                    </div>}
+                  pie={pestana === "detalles" ? <div ref={setPieDetalles} className="flex min-w-0 flex-1 items-center gap-2" /> : <>
                     <button type="button" className="sb-btn" onClick={() => setE(copia({ ...ESTILOS_DEFECTO, formato: nombre }))}>Restaurar valores</button>
                     <button type="button" className="sb-btn flex items-center gap-1" onClick={() => void copiarDeAutocad()}><Copy size={11} /> Copiar estilos de AutoCAD</button>
                     <div className="flex-1" />
@@ -302,7 +319,7 @@ export function ModalExportarDxf() {
                     <button type="button" className="sb-btn sb-btn-primary w-[120px]" title="Inserta el plano en el AutoCAD abierto: haga clic en el punto de inserción" onClick={() => void exportar("autocad")}>Enviar a AutoCAD</button>
                     <button type="button" className="sb-btn w-[76px]" onClick={cerrar}>Cancelar</button>
                   </>}>
-      <div className="px-3 py-2 text-[11px]">
+      {pestana === "detalles" ? <PanelDetalles estilos={{ ...e, formato: nombre }} pie={pieDetalles} alCerrar={cerrar} /> : <div className="px-3 py-2 text-[11px]">
         <div className="mb-1 text-[var(--sb-text-dim)]">Alcance</div>
         <select className="sb-input mb-2 w-full" value={alcance} onChange={(ev) => setAlcance(ev.target.value)}>
           {opcionesAlcance.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
@@ -319,7 +336,7 @@ export function ModalExportarDxf() {
         <div className="mb-1 mt-3 text-[var(--sb-text-dim)]">Capas</div>
         <div className="border border-[var(--sb-border)]">
           <table className="w-full table-fixed border-collapse">
-            <colgroup><col className="w-[150px]" /><col /><col className="w-[118px]" /><col className="w-[96px]" /><col className="w-[88px]" /></colgroup>
+            <colgroup><col className="w-[250px]" /><col /><col className="w-[140px]" /><col className="w-[116px]" /><col className="w-[88px]" /></colgroup>
             <thead className="sticky top-0 z-10 bg-[var(--sb-bg)]">
               <tr className="border-b border-[var(--sb-border)]">
                 <th className={cab}>Elemento</th><th className={cab}>Nombre de capa</th><th className={cab}>Color</th>
@@ -356,7 +373,7 @@ export function ModalExportarDxf() {
         </div>
 
         {aviso && <p className="mt-2 rounded-[3px] border border-[var(--sb-label-orange)] px-2 py-1 text-[10.5px] text-[var(--sb-label-orange)]">{aviso}</p>}
-      </div>
+      </div>}
     </VentanaModal>
   );
 }

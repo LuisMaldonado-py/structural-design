@@ -8,9 +8,11 @@ import * as THREE from "three";
 import { useShallow } from "zustand/react/shallow";
 import { escalera3D, type Solido3D, type TipoSolido } from "../../lib/escalera3d";
 import {
-  aplicarRealista, crearVisor, DIRECCION_ETABS, encuadrar, fijarCaja, fijarLuz, grupoArmado, leerOrtografica, liberar, OPACIDAD_TRANSPARENTE,
-  paletaEfectiva, prismaLateral, sueloGrillado, verInterior, type Paleta, type Visor3D,
+  crearVisor, DIRECCION_ETABS, encuadrar, fijarCaja, grupoArmado, leerOrtografica, liberar, OPACIDAD_TRANSPARENTE,
+  paletaEfectiva, prismaLateral, verInterior, type Paleta, type Visor3D,
 } from "../../lib/escena3d";
+import { LARGO_CABEZA } from "../../lib/albanileria3d";
+import { aplicarRealista, fijarAmbiente, type Material3D } from "../../lib/realista3d";
 import { texturaLadrillo, uvMundo } from "../../lib/texturas3d";
 import { useAlbanileriaStore } from "../../store/useAlbanileriaStore";
 import { useBeamStore } from "../../store/useBeamStore";
@@ -28,12 +30,12 @@ const VER_DEFECTO: Ver3D = { acero: true, trsp: true, realista: false };
 const leerVer = (): Ver3D => { try { return { ...VER_DEFECTO, ...JSON.parse(localStorage.getItem(CLAVE_VER) ?? "{}") }; } catch { return VER_DEFECTO; } };
 
 /** Color, opacidad translúcida y material realista de cada sólido, los mismos del 3D del edificio. */
-function estiloSolido(tipo: TipoSolido, pal: Paleta): { color: number; opacidad: number; mat3d: "concreto" | "losa" | "cimiento" | "ladrillo" } {
+function estiloSolido(tipo: TipoSolido, pal: Paleta): { color: number; opacidad: number; mat3d: Material3D } {
   switch (tipo) {
     case "viga": return { color: pal.viga, opacidad: OPACIDAD_TRANSPARENTE.viga, mat3d: "concreto" };
     case "placa": return { color: pal.placaConc, opacidad: OPACIDAD_TRANSPARENTE.muro, mat3d: "concreto" };
     case "ladrillo": return { color: pal.placaAlb, opacidad: OPACIDAD_TRANSPARENTE.muro, mat3d: "ladrillo" };
-    case "ciclopeo": return { color: pal.columna, opacidad: OPACIDAD_TRANSPARENTE.columna, mat3d: "cimiento" };
+    case "ciclopeo": return { color: pal.columna, opacidad: OPACIDAD_TRANSPARENTE.columna, mat3d: "ciclopeo" };
     default: return { color: pal.losa, opacidad: OPACIDAD_TRANSPARENTE.losa, mat3d: "losa" };
   }
 }
@@ -95,9 +97,8 @@ export function Escalera3D({ e, r }: { e: Escalera; r: ResultadoEscalera | null 
     const v = visor.current;
     if (!v) return;
     const pal = paletaEfectiva(tema, paletaColores, coloresPersonal);
-    v.scene.background = new THREE.Color(pal.fondo);
     [modelo, suelo].forEach((q) => { if (q.current) { v.scene.remove(q.current); liberar(q.current); q.current = null; } });
-    const aniso = Math.min(8, v.renderer.capabilities.getMaxAnisotropy());
+    const aniso = Math.min(realista ? 16 : 8, v.renderer.capabilities.getMaxAnisotropy());
     const g = new THREE.Group();
     datos.solidos.forEach((q: Solido3D) => {
       const est = estiloSolido(q.tipo, pal);
@@ -109,7 +110,7 @@ export function Escalera3D({ e, r }: { e: Escalera; r: ResultadoEscalera | null 
         const mat = obj.material as THREE.MeshLambertMaterial;
         obj.updateMatrix();
         uvMundo(obj.geometry, obj.matrix);
-        mat.map = texturaLadrillo(realista ? "realista" : "app", 0.14, hilada, aniso);
+        mat.map = texturaLadrillo(realista ? "realista" : "app", LARGO_CABEZA, hilada, aniso);
         mat.emissive.setHex(est.color);
         mat.emissiveIntensity = 0.3;
         mat.emissiveMap = mat.map;
@@ -119,12 +120,12 @@ export function Escalera3D({ e, r }: { e: Escalera; r: ResultadoEscalera | null 
     if (realista) aplicarRealista(g, aniso);
     if (ver.acero && datos.barras.length) g.add(grupoArmado(datos.barras, undefined, realista));
     setDiametros(ver.acero && !realista ? diametrosALaVista(datos.barras) : []);
-    fijarLuz(v.luces, realista);
     v.scene.add(g);
     modelo.current = g;
     const box = new THREE.Box3().setFromObject(g);
-    if (!box.isEmpty()) { suelo.current = sueloGrillado(box, tema); v.scene.add(suelo.current); }
-    verInterior(g, !!caja);
+    suelo.current = fijarAmbiente(v, g, { realista, tema, fondo: pal.fondo });
+    if (suelo.current) v.scene.add(suelo.current);
+    verInterior(g, caja ? v.caja.planos : null);
     if (encuadrado.current !== e.id && !box.isEmpty()) {
       const el = host.current;
       if (el && el.clientWidth > 2 && el.clientHeight > 2) {

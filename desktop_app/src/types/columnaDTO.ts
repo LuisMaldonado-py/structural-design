@@ -1,4 +1,5 @@
 // Tipos del diseño de columnas (motor/columnas_engine.py). Unidades: cm en la sección, tonf y tonf·m.
+import type { EdicionLibre, ResultadoLibre } from "./seccionColumnaDTO";
 
 export type SistemaColumna = "SPE" | "Dual tipo II" | "Dual tipo I" | "SME";
 
@@ -87,6 +88,8 @@ export interface ResultadoColumna {
   };
   estado: { cumple: boolean; dc_flexion: number; dc_corte: number; dc_max: number; estribos: string };
   cumple: boolean;
+  /** Columna girada 90° en planta: SX actúa según su eje local 3 y SY, según el 2. */
+  ejes_cruzados?: boolean;
   estado_global?: EstadoGlobalColumna;
   /** Verificaciones de refuerzo transversal que faltan. */
   falta_transversal?: string[];
@@ -141,6 +144,8 @@ export interface ResultadoColumna {
   agrupador_pisos?: string;
   /** Fuerzas de todo el grupo de armado (pisos típicos y secciones uniformes); null si la columna está sola. */
   patron?: PatronColumna | null;
+  /** Solo en una sección no típica («P»). */
+  libre?: ResultadoLibre;
 }
 
 export interface PisoColumna {
@@ -220,4 +225,4 @@ export interface DisenoColumnas {
 }
 
 /** Edición del usuario sobre el armado compartido de un grupo. */
-export interface EdicionColumna { armado?: ArmadoSeccion; adicionales?: ElementoAdicional[]; estribos?: EstribosColumna }
+export interface EdicionColumna { armado?: ArmadoSeccion; adicionales?: ElementoAdicional[]; estribos?: EstribosColumna; libre?: EdicionLibre }

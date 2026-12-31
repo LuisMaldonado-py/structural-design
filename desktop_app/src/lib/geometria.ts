@@ -25,6 +25,32 @@ const TOL_NUDO = 0.02;   // m: extremos más cerca que esto son el mismo nudo
 /** Viga en planta para completar muros: eje de nudo a nudo (m) y ancho (m). */
 export interface VigaEnPlanta { x1: number; y1: number; x2: number; y2: number; ancho: number; nivel?: string | null }
 
+/** Columna en planta para terminar los muros en ella: su nudo de ETABS y su huella real (m). */
+export interface ColumnaEnPlanta { nudo: P2; huella: P2[]; nivel?: string | null }
+
+/** Columnas de un nivel (null: todas) para `unirMuros`, en su posición física. */
+export function columnasEnPlanta(ed: Edificio, nivel: string | null, offs: Record<string, { dx: number; dy: number }>): ColumnaEnPlanta[] {
+  return ed.columnas.filter((c) => nivel === null || deNivel(c, nivel))
+    .map((c) => ({ nudo: [c.x, c.y], huella: huellaColumna(columnaFisica(c, offs[c.id])), nivel: c.nivel }));
+}
+
+/** Abscisas (m, desde `o` según `u`) que ocupa una huella dentro de la franja de semiancho `w`, o null si no la toca. */
+export function tramoEnFranja(huella: P2[], o: P2, u: P2, w: number): [number, number] | null {
+  const e = Math.max(w - 1e-3, 1e-3), ss: number[] = [];           // apoyarse en el borde no es entrar
+  const q = huella.map(([x, y]): P2 => [(x - o[0]) * u[0] + (y - o[1]) * u[1], (y - o[1]) * u[0] - (x - o[0]) * u[1]]);
+  q.forEach(([s, t], i) => {
+    const [s2, t2] = q[(i + 1) % q.length];
+    if (Math.abs(t) <= e) ss.push(s);
+    [-e, e].forEach((b) => { if ((t - b) * (t2 - b) < 0) ss.push(s + ((s2 - s) * (b - t)) / (t2 - t)); });
+  });
+  return ss.length ? [Math.min(...ss), Math.max(...ss)] : null;
+}
+
+/** Distancia (m) del nudo de una columna al extremo de un muro para que el muro termine en ella. */
+const TOL_COLUMNA_MURO = 0.30;
+/** El muro entra 12 mm en la columna: su remate queda dentro de ella, también en el 3D, que encoge el ladrillo 1 cm. */
+const ENTRA_COLUMNA = 0.012;
+
 /** Vigas (de pórtico y secundarias) de un nivel, de nudo a nudo, para `unirMuros`. */
 export function vigasEnPlanta(ed: Edificio, nivel: string | null): VigaEnPlanta[] {
   const ok = (n: string | null | undefined) => nivel === null || n == null || n === nivel;
@@ -42,9 +68,11 @@ export function vigasEnPlanta(ed: Edificio, nivel: string | null): VigaEnPlanta[
  * - El extremo libre de un muro donde llega una viga no paralela se prolonga la mitad del ancho de esa viga (el mayor,
  *   si llegan varias): muros y vigas van a eje, y sin esto queda un hueco de media viga en la esquina. Se prolonga
  *   también cuando otra viga sigue en la línea del muro: esa viga se corta luego en la cara del muro prolongado.
+ * - Un muro de albañilería que termina en una columna (`columnas`) llega a la cara de su huella real, esté donde esté
+ *   (punto de inserción de ETABS o movida a mano): ni la sobrepasa ni deja un hueco.
  * Solo se unen muros del mismo nivel.
  */
-export function unirMuros(placas: Placa[], vigas: VigaEnPlanta[] = []): MurosUnidos {
+export function unirMuros(placas: Placa[], vigas: VigaEnPlanta[] = [], columnas: ColumnaEnPlanta[] = []): MurosUnidos {
   const contornos = new Map<string, P2[]>();
   const conteo = new Map<string, { a: P2; b: P2; n: number }>();
   const porNivel = new Map<string, Placa[]>();
@@ -80,7 +108,26 @@ export function unirMuros(placas: Placa[], vigas: VigaEnPlanta[] = []): MurosUni
       return [p1[0] + u1[0] * s, p1[1] + u1[1] * s];
     };
 
-    nudos.forEach(({ q, inc }) => {
+    // Albañilería: el extremo con columna llega a la cara de su huella
+    const enColumna = (m: Muro, k: 0 | 1): boolean => {
+      if (m.p.material !== "albanileria") return false;
+      const q = k ? m.b : m.a;
+      const cs = columnas.filter((c) => c.nivel == null || m.p.nivel == null || c.nivel === m.p.nivel).flatMap((c) => {
+        const v: P2 = [c.nudo[0] - q[0], c.nudo[1] - q[1]], s = v[0] * m.d[0] + v[1] * m.d[1], n = v[0] * m.nl[0] + v[1] * m.nl[1];
+        const i = Math.abs(s) <= TOL_COLUMNA_MURO && Math.abs(n) <= m.t + 0.10 ? tramoEnFranja(c.huella, m.a, m.d, m.t) : null;
+        return i ? [{ i, d: Math.hypot(s, n) }] : [];
+      }).sort((x, y) => x.d - y.d);
+      if (!cs.length) return false;
+      const s = k ? cs[0].i[0] + ENTRA_COLUMNA : cs[0].i[1] - ENTRA_COLUMNA;
+      if (k ? s < 0.05 : s > m.L - 0.05) return false;
+      const c: P2 = [m.a[0] + m.d[0] * s, m.a[1] + m.d[1] * s], mas: P2 = [c[0] + m.nl[0] * m.t, c[1] + m.nl[1] * m.t], menos: P2 = [c[0] - m.nl[0] * m.t, c[1] - m.nl[1] * m.t];
+      m.ext[k] = k ? { izq: menos, der: mas, centro: null } : { izq: mas, der: menos, centro: null };
+      return true;
+    };
+
+    nudos.forEach(({ q, inc: todos }) => {
+      const inc = todos.filter(({ m, k }) => !enColumna(m, k));
+      if (!inc.length) return;
       // Dirección que entra a cada muro desde el nudo, y su normal izquierda
       const brazos = inc.map(({ m, k }) => {
         const u: P2 = k ? [-m.d[0], -m.d[1]] : m.d;
@@ -170,7 +217,7 @@ export function unirMuros(placas: Placa[], vigas: VigaEnPlanta[] = []): MurosUni
 /**
  * Contorno de la sección en ejes locales (m, centrado en la caja envolvente), igual que el motor de columnas:
  * T con el ala arriba y L con las alas abajo e izquierda a giro 0; `giro` (de ETABS) es horario.
- * Circular: polígono de 32 lados.
+ * Circular: polígono de 32 lados. No típica («P»): su contorno, que ya viene centrado en su caja.
  */
 export function perfilColumna(c: Columna): P2[] {
   const d = c.dims ?? {};
@@ -187,6 +234,7 @@ export function perfilColumna(c: Columna): P2[] {
     const { bx, by, tx, ty } = d, x0 = -bx / 2, y0 = -by / 2;
     return rot([[x0, y0], [bx / 2, y0], [bx / 2, y0 + ty], [x0 + tx, y0 + ty], [x0 + tx, by / 2], [x0, by / 2]]);
   }
+  if (c.forma === "P" && c.contorno && c.contorno.length >= 3) return c.contorno.map(([u, w]): P2 => [u / 100, w / 100]);
   return [[-c.bx / 2, -c.by / 2], [c.bx / 2, -c.by / 2], [c.bx / 2, c.by / 2], [-c.bx / 2, c.by / 2]];
 }
 
@@ -204,6 +252,53 @@ export function ejeFisico(x1: number, y1: number, x2: number, y2: number, exc: n
   if (!exc) return [x1, y1, x2, y2];
   const L = Math.hypot(x2 - x1, y2 - y1) || 1, nx = -(y2 - y1) / L, ny = (x2 - x1) / L;
   return [x1 + nx * exc, y1 + ny * exc, x2 + nx * exc, y2 + ny * exc];
+}
+
+/** Cota superior (m) de una columna en su piso: la suya si termina antes del nivel (techo inclinado). */
+export const topeColumna = (c: Columna | undefined, zNivel: number): number => c?.z_sup ?? zNivel;
+
+/** Tramo recto del borde superior de un muro: su parte del contorno en planta y la cota del borde en cada punto. */
+export interface FranjaMuro { pts: P2[]; cota: (x: number, y: number) => number }
+
+/** Contorno en planta de un muro partido donde quiebra su borde superior (`tope`); vacío si el muro llega a su nivel. */
+export const franjasMuro = (p: Placa, contorno: P2[]): FranjaMuro[] => franjasBorde(p, contorno);
+
+/** Contorno en planta partido donde quiebra un borde [[d, z], …] a lo largo del eje (x1, y1)→(x2, y2): el superior de un muro o
+ *  el fondo de una viga acartelada. */
+export function franjasBorde(p: Pick<Placa, "x1" | "y1" | "x2" | "y2" | "tope">, contorno: P2[]): FranjaMuro[] {
+  const t = p.tope ?? [], L = Math.hypot(p.x2 - p.x1, p.y2 - p.y1);
+  if (t.length < 2 || L < 1e-6) return [];
+  const ux = (p.x2 - p.x1) / L, uy = (p.y2 - p.y1) / L, d = (x: number, y: number) => (x - p.x1) * ux + (y - p.y1) * uy;
+  /** Parte del polígono con signo·(d − lim) ≥ 0. */
+  const cortar = (pts: P2[], lim: number, signo: 1 | -1): P2[] => pts.flatMap((a, i) => {
+    const b = pts[(i + 1) % pts.length], fa = signo * (d(...a) - lim), fb = signo * (d(...b) - lim), k = fa / (fa - fb);
+    return [...(fa >= 0 ? [a] : []), ...(fa * fb < 0 ? [[a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k] as P2] : [])];
+  });
+  const tramos = t.slice(1).map((b, i) => [t[i], b]).filter(([a, b]) => b[0] - a[0] > 1e-6);
+  return tramos.map(([a, b], i) => {
+    // Los extremos siguen la misma pendiente hasta la cara del muro que cruza
+    let pts = contorno;
+    if (i > 0) pts = cortar(pts, a[0], 1);
+    if (i < tramos.length - 1) pts = cortar(pts, b[0], -1);
+    return { pts, cota: (x: number, y: number) => a[1] + ((b[1] - a[1]) * (d(x, y) - a[0])) / (b[0] - a[0]) };
+  }).filter((f) => f.pts.length >= 3);
+}
+
+/** Cota del borde superior de un pier (sus paños en un piso) en cada punto de planta; undefined si llega a su nivel. */
+export function topePier(placas: Placa[], zNivel: number): ((x: number, y: number) => number) | undefined {
+  if (!placas.some((p) => p.tope?.length)) return undefined;
+  return (x, y) => {
+    let mejor = Infinity, z = zNivel;
+    placas.forEach((p) => {
+      const L = Math.hypot(p.x2 - p.x1, p.y2 - p.y1) || 1, ux = (p.x2 - p.x1) / L, uy = (p.y2 - p.y1) / L;
+      const s = Math.min(L, Math.max(0, (x - p.x1) * ux + (y - p.y1) * uy)), dist = Math.hypot(x - p.x1 - ux * s, y - p.y1 - uy * s);
+      if (dist >= mejor - 1e-6) return;
+      mejor = dist;
+      const t = p.tope ?? [], k = t.findIndex((q, i) => i > 0 && q[0] >= s - 1e-6 && q[0] - t[i - 1][0] > 1e-6);
+      z = k > 0 ? t[k - 1][1] + ((t[k][1] - t[k - 1][1]) * (s - t[k - 1][0])) / (t[k][0] - t[k - 1][0]) : t.length ? t[t.length - 1][1] : zNivel;
+    });
+    return z;
+  };
 }
 
 export function huellaColumna(c: Columna): P2[] {

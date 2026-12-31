@@ -21,7 +21,7 @@
 // clic en el acero de una franja abre su panel (franjaEnArmado).
 // En metros, coordenadas globales de la planta.
 import { formatoCota, huellaColumna, columnaFisica, deNivel, rectSegmento } from "./geometria";
-import { apoyosPlanta, bordeCajas, encadenar, cabeTexto, cajaDe as cajaPlano, cajasPoligono, ejesPlanta, lienzo, murosUnidosPlanta, rect, restar, tramosLibres, type CajaPlano, type Lienzo } from "./lienzoPlano";
+import { apoyosPlanta, bordeCajas, encadenar, cabeTexto, cajaDe as cajaPlano, cajasPoligono, ejesPlanta, lienzo, murosUnidosPlanta, peldanosColumna, rect, restar, tramosLibres, type CajaPlano, type Lienzo } from "./lienzoPlano";
 import { areaBarra, diamBarra } from "../engine/aceros";
 import { anchoRomans } from "./fuenteRomans";
 import { ejesViguetas, tramosPano } from "./losas3d";
@@ -153,7 +153,7 @@ export function planoLosa({ ed, nivel, offs, modelo, secciones, res, esAlb = (p)
     const nombre = v.nombreSeccion || `V (${formatoCota(v.b)}x${formatoCota(v.h)})`, horizontal = Math.abs(v.eje[2] - v.eje[0]) >= Math.abs(v.eje[3] - v.eje[1]);
     if (v.b >= 1.2 * HT && cabeTexto(L, nombre, v.largo)) L.texto("nombres_vigas", nombre, centro(v.poligono), "centro", "texto", horizontal ? undefined : 90);
   });
-  const columnas = ed.columnas.filter((c) => deNivel(c, nivel)).map((c) => ({ nombre: c.seccion || c.label, pz: (fisico.columnas.get(c.id) ?? huellaColumna(columnaFisica(c, offs[c.id]))) as P2[] }));
+  const columnas = ed.columnas.filter((c) => deNivel(c, nivel)).map((c) => ({ nombre: c.seccion || c.label, forma: c.forma, pz: (fisico.columnas.get(c.id) ?? huellaColumna(columnaFisica(c, offs[c.id]))) as P2[] }));
   const placas = ed.placas.filter((m) => fisico.muros.contornos.has(m.id)).map((m) => ({ nombre: m.seccion || m.label, pz: fisico.muros.contornos.get(m.id)!, alb: esAlb(m) }));
   const apoyosPol: number[][][] = [...fisico.vigas.map((v) => v.poligono), ...columnas.map((c) => c.pz), ...placas.map((m) => m.pz)];
   apoyosPlanta(L, columnas);
@@ -177,7 +177,8 @@ export function planoLosa({ ed, nivel, offs, modelo, secciones, res, esAlb = (p)
   // Nervaduras, ensanches y viguetas de distribución llegan a la cara de vigas, columnas, placas y vigas chatas; los
   // rótulos no se montan sobre los nombres ya puestos ni entre sí
   const chatas = modelo.detalles.filter((q) => q.tipo !== "vigueta").map((q) => rectSegmento(q.x1, q.y1, q.x2, q.y2, q.b));
-  const E = entornoFranjas(res.franjas, secciones, [...apoyosPol, ...chatas].flatMap(cajasPoligono), modelo.panos, L.p.textos.map((t) => cajaTexto(t, ESCALA)));
+  const cajasApoyos = [...fisico.vigas.map((v) => v.poligono), ...columnas.flatMap((c) => peldanosColumna(c.pz, c.forma)), ...placas.map((m) => m.pz), ...chatas].flatMap(cajasPoligono);
+  const E = entornoFranjas(res.franjas, secciones, cajasApoyos, modelo.panos, L.p.textos.map((t) => cajaTexto(t, ESCALA)));
   res.franjas.forEach((f) => dibujarFranja(L, f, secciones, false, E));
 
   // Detalles constructivos dibujados por el usuario

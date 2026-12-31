@@ -25,12 +25,15 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
+from ...columnas.geometria import area_centroide
+from ...columnas.reconocer import reconocer_forma
 from ...core.materiales import FC_POR_DEFECTO, FY_REFUERZO, normalizar_fc
 from ..schemas import (
     ColumnaDTO, ConfiguracionArmado, EdificioDTO, EjeGrillaDTO, LosaDTO, NivelDTO, NudoApoyoDTO,
     PlacaDTO, TramoContinuoDTO, VigaAnaliticaDTO, VigaContinuaInputDTO, VigaEdificioDTO, VigaSecundariaDTO,
 )
 from .casos_memoria import caso_gravedad
+from .geometria_area import TOL_TOPE, simplificar_perfil
 from .modelo import AreaModelo, BarraModelo, FuerzasBarra, ModeloEtabs, SeccionFrameModelo
 
 TOL_ANGULO = math.radians(1.0)    # vigas colineales
@@ -94,6 +97,16 @@ class _Apoyo:
     def label(self) -> str:
         unicos = list(dict.fromkeys(self.labels))
         return "+".join(unicos[:2]) + ("…" if len(unicos) > 2 else "")
+
+
+def contorno_dto(pts: Sequence[Vec2]) -> List[List[float]]:
+    """``ColumnaDTO.contorno``: cm con 2 decimales, sin vértices alineados y desde el de menor y (luego menor x), para que dos
+    secciones iguales den la misma clave."""
+    p = [(round(100 * u, 2) + 0.0, round(100 * v, 2) + 0.0) for u, v in pts]
+    p = [q for i, q in enumerate(p) if abs((q[0] - p[i - 1][0]) * (p[(i + 1) % len(p)][1] - q[1])
+                                           - (q[1] - p[i - 1][1]) * (p[(i + 1) % len(p)][0] - q[0])) > 0.02]
+    k = min(range(len(p)), key=lambda i: (p[i][1], p[i][0]))
+    return [[x, y] for x, y in p[k:] + p[:k]]
 
 
 def _fuerzas_dict(fb: Optional[FuerzasBarra]) -> Optional[Dict[str, List[float]]]:
@@ -218,6 +231,38 @@ def _extremos_tramo(tramo: Sequence[AreaModelo]) -> Tuple[float, float, float, f
     return round(float(q1[0]), 4), round(float(q1[1]), 4), round(float(q2[0]), 4), round(float(q2[1]), 4)
 
 
+def _tope_tramo(tramo: Sequence[AreaModelo], eje: Tuple[float, float, float, float], z_nivel: float) -> List[List[float]]:
+    """Borde superior real de un muro (el más alto de sus paños en cada punto) a lo largo de su eje: [[d, z], ...] con la
+    cota absoluta; vacío si llega a su nivel. Dos puntos con la misma ``d`` son un escalón entre paños."""
+    L = math.hypot(eje[2] - eje[0], eje[3] - eje[1])
+    if L < 1e-6 or any(not a.tope and not a.poligono for a in tramo):
+        return []
+    ux, uy = (eje[2] - eje[0]) / L, (eje[3] - eje[1]) / L
+    panos: List[Tuple[List[float], List[float]]] = []
+    for a in tramo:
+        borde = a.tope or [[0.0, max(p[2] for p in a.poligono)], [a.longitud, max(p[2] for p in a.poligono)]]
+        La = math.hypot(a.x2 - a.x1, a.y2 - a.y1) or 1.0
+        s0 = (a.x1 - eje[0]) * ux + (a.y1 - eje[1]) * uy
+        k = ((a.x2 - a.x1) * ux + (a.y2 - a.y1) * uy) / La
+        pts = sorted((min(L, max(0.0, s0 + k * d)), z) for d, z in borde)
+        panos.append(([p[0] for p in pts], [p[1] for p in pts]))
+    ds: List[float] = []
+    for d in sorted(d for xs, _ in panos for d in xs):
+        if not ds or d - ds[-1] > 1e-3:
+            ds.append(d)
+    perfil: List[List[float]] = []
+    for a, b in zip(ds, ds[1:]):
+        zs = [(float(np.interp(a, xs, z)), float(np.interp(b, xs, z))) for xs, z in panos
+              if xs[0] <= a + 2e-3 and xs[-1] >= b - 2e-3]
+        if zs:
+            for d, z in ((a, max(q[0] for q in zs)), (b, max(q[1] for q in zs))):
+                if not perfil or abs(perfil[-1][0] - d) > 1e-6 or abs(perfil[-1][1] - z) > TOL_TOPE:
+                    perfil.append([d, z])
+    if not perfil or all(abs(z - z_nivel) <= TOL_TOPE for _, z in perfil):
+        return []
+    return [[round(d, 4), round(z, 4)] for d, z in simplificar_perfil(perfil)]
+
+
 class ConversorEdificio:
     """Traduce un ``ModeloEtabs`` a ``EdificioDTO`` (geometría por nivel, pórticos diseñables y fuerzas)."""
 
@@ -286,6 +331,7 @@ class ConversorEdificio:
             "factores_sismo": dict(getattr(self.m.fuerzas, "factores_sismo", {}) or {}) if self.m.fuerzas else {},
             "avisos_materiales": list(self.avisos_materiales.values()),
             "columnas_sin_medidas": self._avisos_columnas(),
+            "vigas_sin_medidas": [self._aviso_sin_geometria()] if self.sin_geometria else [],
             # Primero, las columnas y vigas cuya sección no se leyó (la app solo diseña vigas rectangulares)
             "advertencias": self._avisos_columnas() + ([self._aviso_sin_geometria()] if self.sin_geometria else []) + (list(self.avisos_materiales.values()) + list(meta.advertencias) + self.advertencias)[:60],
         }
@@ -319,7 +365,8 @@ class ConversorEdificio:
                 excentricidad=round((-(b.pj[1] - b.pi[1]) * dx + (b.pj[0] - b.pi[0]) * dy) / L, 4) if L > 0 else 0.0,
                 cargas=[[casos[q[0]][0], *q[1:]] for q in tramos if q[0] in casos],
                 puntuales=[[casos[q[0]][0], *q[1:]] for q in b.cargas_puntuales if q[0] in casos],
-                fc=self._materiales(sec, b.seccion)[0] if sec is not None else 0.0, Ec=self._ec(sec), nu=self._nu(sec)))
+                fc=self._materiales(sec, b.seccion)[0] if sec is not None else 0.0, Ec=self._ec(sec), nu=self._nu(sec),
+                perfil=self._perfil_barra(b)))
         return out
 
     # ------------------------------------------------------------------
@@ -394,13 +441,14 @@ class ConversorEdificio:
         return sec.t3, sec.t2 if sec.t2 > 0 else sec.t3
 
     def _avisos_columnas(self) -> List[str]:
-        """«Columnas C1, C2: la sección «P-01» es de Section Designer y no se leen sus medidas; se usa .40x.40. …»"""
+        """«Columnas C1, C2: la sección «P-01» es hueca y no se diseña; se usa .40x.40, que no es su medida real. …»"""
         out: List[str] = []
         for nombre, cols in self.columnas_sin_medidas.items():
             sec = self.secciones.get(nombre)
             tipo = sec.tipo_etabs if sec is not None else 0
-            motivo = ("es de Section Designer y no se leen sus medidas" if tipo == TIPO_SECTION_DESIGNER
-                      else "no trae medidas en ETABS" if tipo in (0, 8, 9, 28, 35) else "no es rectangular, circular, T ni L")
+            motivo = (sec.motivo_sin_medidas if sec is not None and sec.motivo_sin_medidas
+                      else "es de Section Designer y no se pudieron leer sus medidas" if tipo == TIPO_SECTION_DESIGNER
+                      else "no trae medidas en ETABS" if tipo in (0, 8, 9, 28, 35, 38, 46) else "no es de concreto o es hueca y no se diseña")
             varias = len(cols) > 1
             out.append(f"{'Columnas' if varias else 'Columna'} {', '.join(cols[:8])}{'…' if len(cols) > 8 else ''}: la sección "
                        f"«{nombre or '(sin nombre)'}» {motivo}; se usa .40x.40, que no es su medida real. "
@@ -415,8 +463,19 @@ class ConversorEdificio:
             return (-1 if sec.espejo3 else 1), 0
         return (1 if sec.espejo3 else -1), (-1 if sec.espejo2 != b.espejo2 else 1)
 
+    @staticmethod
+    def _contorno(sec: Optional[SeccionFrameModelo], b: BarraModelo) -> List[Tuple[float, float]]:
+        """Contorno (m) de una sección poligonal con el «Mirror about local 2» de su barra, que invierte el eje 3."""
+        if sec is None or not sec.contorno:
+            return []
+        return [(u, -v) for u, v in reversed(sec.contorno)] if b.espejo2 else [(u, v) for u, v in sec.contorno]
+
     def _centroide(self, sec: Optional[SeccionFrameModelo], b: BarraModelo) -> Tuple[float, float]:
-        """Centroide de una T o L respecto al centro de su caja, según los ejes locales 2 y 3 (m); (0, 0) en las demás."""
+        """Centroide de una T, L o poligonal respecto al centro de su caja, según los ejes locales 2 y 3 (m); (0, 0) en las demás."""
+        pts = self._contorno(sec, b)
+        if pts:
+            _, c2, c3 = area_centroide(np.array(pts))
+            return float(c2), float(c3)
         if sec is None or sec.forma not in ("T", "L") or not (sec.tf > 0 and sec.tw > 0):
             return 0.0, 0.0
         s2, s3 = self._lados(sec, b)
@@ -424,13 +483,15 @@ class ConversorEdificio:
         return (s2 * (ala * (sec.t3 - sec.tf) - alma * sec.tf) / 2 / (ala + alma), s3 * alma * (sec.t2 - sec.tw) / 2 / (ala + alma))
 
     def _forma_columna(self, b: BarraModelo) -> Tuple[str, Dict[str, float]]:
-        """Forma real de la sección ("R", "C", "T" o "L") y sus dimensiones en cm, en ejes de la sección (local 2 = X).
-
-        Las formas no soportadas (I, tubo, Section Designer) van en .40x.40 con aviso (`_avisos_columnas`).
+        """Forma real de la sección ("R", "C", "T", "L" o, no típica, "P") y sus dimensiones en cm, en ejes de la sección
+        (local 2 = X). Las que no se diseñan (huecas, de acero) van en .40x.40 con aviso (`_avisos_columnas`).
         """
         sec = self.secciones.get(b.seccion)
         if sec is None or sec.forma == "rectangular":
             return "R", {}
+        pts = self._contorno(sec, b)
+        if pts:
+            return reconocer_forma([(100 * u, 100 * v) for u, v in pts])
         t3, t2, tf, tw = sec.t3 * 100, sec.t2 * 100, sec.tf * 100, sec.tw * 100
         if sec.forma == "circular":
             return "C", {"D": round(t3, 2)}
@@ -456,7 +517,11 @@ class ConversorEdificio:
                 continue
             if any(math.hypot(p[0] - top[0], p[1] - top[1]) <= radio for p in (v.pi, v.pj)):
                 sec = self.secciones.get(v.seccion)
-                h = max(h, sec.t3 if sec and sec.t3 > 0 else 0.0)
+                if sec is not None and sec.segmentos:      # cartela: el peralte del extremo que llega a la columna
+                    en_i = math.hypot(v.pi[0] - top[0], v.pi[1] - top[1]) <= radio
+                    h = max(h, sec.segmentos[0][0] if en_i else sec.segmentos[-1][2])
+                else:
+                    h = max(h, sec.t3 if sec and sec.t3 > 0 else 0.0)
         return round(h, 3)
 
     @staticmethod
@@ -498,19 +563,81 @@ class ConversorEdificio:
         """«No se leyó de ETABS la sección «VT-1»: la app solo diseña vigas rectangulares. Revísela en el modelo.»"""
         varias = len(self.sin_geometria) > 1
         nombres = ", ".join(f"«{n}»" for n in self.sin_geometria)
-        return (f"No se leyó de ETABS {'las secciones' if varias else 'la sección'} {nombres}: la app solo diseña vigas "
-                f"rectangulares. {'Revíselas' if varias else 'Revísela'} en el modelo.")
+        return (f"No se leyó de ETABS {'las secciones' if varias else 'la sección'} de viga {nombres}: la app solo diseña vigas "
+                f"rectangulares, también acarteladas. Se usa .25x.50, que no es su medida real. "
+                f"{'Revíselas' if varias else 'Revísela'} en el modelo.")
 
     def _medidas(self, nombre: str) -> Tuple[float, float]:
-        """(t3, t2) en m de una sección de viga rectangular. La app solo diseña vigas rectangulares: si ETABS no dio sus
+        """(t3, t2) en m de una sección de viga rectangular (en una cartela, los mayores). La app solo diseña vigas rectangulares: si ETABS no dio sus
         medidas (forma T, L u otra, o no se pudo leer), queda en la lista del aviso de la importación y se toma
         0.50 × 0.25 solo para no detenerla."""
         sec = self.secciones.get(nombre)
-        if sec and sec.forma not in ("T", "L") and sec.t3 > 0 and sec.t2 > 0:
+        del_sd = sec is not None and sec.forma == "circular" and sec.tipo_etabs == TIPO_SECTION_DESIGNER
+        if sec and sec.forma not in ("T", "L", "poligonal") and not del_sd and sec.t3 > 0 and sec.t2 > 0:
             return sec.t3, sec.t2
+        if sec and sec.segmentos:                     # cartela: su mayor peralte y su menor ancho
+            return max(max(q[0], q[2]) for q in sec.segmentos), min(min(q[1], q[3]) for q in sec.segmentos)
         if (nombre or "(sin nombre)") not in self.sin_geometria:
             self.sin_geometria.append(nombre or "(sin nombre)")
         return 0.50, 0.25
+
+    def _perfil_barra(self, b: BarraModelo, cara_i: float = 0.0, cara_j: float = 0.0) -> List[List[float]]:
+        """[[s, h, b], ...] de una barra de sección variable: s (m) desde el nudo I, h y b en cm. Los segmentos se reparten en
+        la luz entre brazos rígidos; dentro de ellos la sección es la de la cara (CSI Analysis Reference, «Effect upon
+        Non-prismatic Elements»). ``cara_i`` y ``cara_j`` (m desde cada nudo): caras reales de los apoyos, para el modelo de
+        detalle; la cartela se construye de cara a cara aunque ETABS no tenga brazo rígido. Vacío si la sección es constante."""
+        sec = self.secciones.get(b.seccion)
+        if sec is None or not sec.segmentos:
+            return []
+        a, z = max(b.zona_rigida.L1, cara_i), b.longitud - max(b.zona_rigida.L2, cara_j)
+        if z - a < 0.05:
+            a, z = 0.0, b.longitud
+        fijos = sum(q[4] for q in sec.segmentos if int(q[5]) == 2)
+        relativos = sum(q[4] for q in sec.segmentos if int(q[5]) != 2)
+        resto = max(0.0, z - a - fijos)
+        esc = 1.0 if relativos > 0 or fijos <= 0 else (z - a) / fijos
+        s, out = a, [[0.0, sec.segmentos[0][0] * 100, sec.segmentos[0][1] * 100]]
+        for t3i, t2i, t3j, t2j, largo, tipo in sec.segmentos:
+            out.append([s, t3i * 100, t2i * 100])
+            s += largo * esc if int(tipo) == 2 else resto * largo / relativos
+            out.append([s, t3j * 100, t2j * 100])
+        out.append([b.longitud, sec.segmentos[-1][2] * 100, sec.segmentos[-1][3] * 100])
+        return [[round(v, 4) for v in p] for k, p in enumerate(out) if k == 0 or p != out[k - 1]]
+
+    def _perfil_tramo(self, cadena: Sequence[_Segmento], s_izq: float, s_der: float,
+                      bordes: Tuple[float, float]) -> List[List[float]]:
+        """Perfil [[x, h, b], ...] de un tramo entre sus caras si alguna de sus barras es de sección variable; las barras
+        rectas de la misma cadena entran con su sección constante. ``bordes``: caras exteriores de sus dos apoyos."""
+        def perfil(q: _Segmento) -> List[List[float]]:
+            # Solo si el extremo de la barra cae dentro del apoyo
+            izq = s_izq - q.sa if bordes[0] - TOL_APOYO <= q.sa <= s_izq else 0.0
+            der = q.sb - s_der if s_der <= q.sb <= bordes[1] + TOL_APOYO else 0.0
+            return self._perfil_barra(q.barra, *((der, izq) if q.invertida else (izq, der)))
+
+        partes: List[Tuple[float, float, List[List[float]]]] = []
+        for q in cadena:
+            a, z = max(q.sa, s_izq), min(q.sb, s_der)
+            if z - a < 1e-3:
+                continue
+            p = perfil(q)
+            if p and q.invertida:
+                p = [[q.barra.longitud - s, h, b] for s, h, b in reversed(p)]
+            if not p:
+                t3, t2 = self._medidas(q.barra.seccion)
+                p = [[0.0, t3 * 100, t2 * 100], [q.barra.longitud, t3 * 100, t2 * 100]]
+            partes.append((a - s_izq, z - s_izq, [[s + q.sa - s_izq, h, b] for s, h, b in p]))
+        if not any(perfil(q) for q in cadena if min(q.sb, s_der) - max(q.sa, s_izq) >= 1e-3):
+            return []
+        out: List[List[float]] = []
+        for a, z, p in sorted(partes, key=lambda q: q[0]):
+            xs, hs, bs = zip(*p)
+            for x in sorted({a, z} | {v for v in xs if a < v < z}):
+                punto = [round(x, 4), round(float(np.interp(x, xs, hs)), 2), round(float(np.interp(x, xs, bs)), 2)]
+                if not out or out[-1] != punto:
+                    out.append(punto)
+        if out:
+            out[0][0], out[-1][0] = 0.0, round(s_der - s_izq, 4)
+        return out if max(p[1] for p in out) - min(p[1] for p in out) > 0.5 or max(p[2] for p in out) - min(p[2] for p in out) > 0.5 else []
 
     def _excentricidad(self, linea: _Linea, qs: Sequence[_Segmento]) -> Tuple[float, float]:
         """(desplazamiento perpendicular del eje real en planta, cara superior respecto al nivel) en m, promedio por largo."""
@@ -526,6 +653,7 @@ class ConversorEdificio:
 
     def _columnas(self) -> List[ColumnaDTO]:
         cols: List[ColumnaDTO] = []
+        cotas = {n.nombre: n.z for n in self.m.niveles}
         reac = (getattr(self.m.fuerzas, "columnas_reacciones", {}) or {}) if self.m.fuerzas else {}
         pie = (getattr(self.m.fuerzas, "columnas_casos_base", {}) or {}) if self.m.fuerzas else {}
         for b in self.m.barras:
@@ -546,16 +674,21 @@ class ConversorEdificio:
             if b.cardinal >= 10:                           # el nudo está en el centroide, que en T y L no es el centro de la caja
                 c2, c3 = self._centroide(sec, b)
                 dxf, dyf = dxf - c2 * ca + c3 * sa, dyf - c2 * sa - c3 * ca
+            z_sup = max(b.pi[2], b.pj[2])
+            pts = self._contorno(sec, b)                   # con el área de su geometría: la de ETABS puede llevar el acero del SD
+            area = abs(area_centroide(np.array(pts))[0]) if pts else sec.area if sec else 0.0
             cols.append(ColumnaDTO(id=b.id, label=b.label, x=round((b.pi[0] + b.pj[0]) / 2, 4),
                                    y=round((b.pi[1] + b.pj[1]) / 2, 4), bx=round(d2, 4), by=round(d3, 4),
                                    nivel=b.nivel, angulo=round(b.angulo, 2), seccion=b.seccion,
                                    fuerzas=_fuerzas_dict(self.fuerzas.get(b.id)), forma=forma, dims=dims,
-                                   h_viga=self._h_viga_en(b, d2, d3), fc=fc, fy=fy, Ec=self._ec(sec), area=round(sec.area, 6) if sec else 0.0,
+                                   h_viga=self._h_viga_en(b, d2, d3), fc=fc, fy=fy, Ec=self._ec(sec), area=round(float(area), 6),
+                                   contorno=contorno_dto(pts) if forma == "P" else [],
                                    fuerzas_casos=(self.m.fuerzas.columnas_casos.get(b.id, {}) if self.m.fuerzas else {}),
                                    dx_fisico=round(dxf, 4), dy_fisico=round(dyf, 4), brazo_inf=b.zona_rigida.L1,
                                    brazo_sup=b.zona_rigida.L2, factor_rigido=b.zona_rigida.factor_rigido, nu=self._nu(sec),
                                    reacciones_base=list(reac.get(b.id, {}).values()),
-                                   casos_pie_base=dict(pie.get(b.id, {}))))
+                                   casos_pie_base=dict(pie.get(b.id, {})),
+                                   z_sup=round(z_sup, 4) if abs(cotas.get(b.nivel, z_sup) - z_sup) > 0.02 else None))
         return cols
 
     def _placas(self) -> List[PlacaDTO]:
@@ -563,7 +696,7 @@ class ConversorEdificio:
         tipo_material = {q.nombre: q.tipo for q in self.m.materiales}
         material_seccion = {q.nombre: tipo_material.get(q.material, "") for q in self.m.secciones_area}
         piers = self.m.fuerzas.piers if self.m.fuerzas else {}
-        alturas = {n.nombre: n.altura for n in self.m.niveles}
+        niveles = {n.nombre: n for n in self.m.niveles}
         muros = [a for a in self.m.areas if a.tipo == "muro" and not a.es_abertura and a.x1 is not None and a.longitud > 1e-3]
         tramos = _unir_panos_muro(muros, material_seccion)
         secciones_area = {q.nombre: q for q in self.m.secciones_area}
@@ -571,34 +704,34 @@ class ConversorEdificio:
         # Shells de concreto sin pier conectados entre sí: un solo muro (con pier, el pier ya los agrupa)
         conectados = _etiquetas_muros_conectados(
             tramos, ejes, [not tr[0].pier and material_seccion.get(tr[0].seccion) != "albanileria" for tr in tramos])
-        casos_piers = self.m.fuerzas.piers_casos if self.m.fuerzas else {}
+        topes = [_tope_tramo(tr, ejes[i], niveles[tr[0].nivel].z) if tr[0].nivel in niveles else [] for i, tr in enumerate(tramos)]
+        # Altura de cada pier en su piso (la de su punto más alto): sus estaciones de fuerzas son relativas a ella
+        altura_pier: Dict[Tuple[str, str], float] = {}
+        for tr, tope in zip(tramos, topes):
+            nv = niveles.get(tr[0].nivel or "")
+            if nv is not None and tr[0].pier:
+                h = max(z for _, z in tope) - (nv.z - nv.altura) if tope else nv.altura
+                altura_pier[(nv.nombre, tr[0].pier)] = max(h, altura_pier.get((nv.nombre, tr[0].pier), 0.0))
+        nivel_base = min((a.nivel for a in muros if a.nivel in niveles), key=lambda k: niveles[k].z, default=None)
         mr = (getattr(self.m.fuerzas, "muros_reacciones", {}) or {}) if self.m.fuerzas else {}
-        # Un nudo de la base entre un muro con fuerzas de pier y otro sin ellas: su reacción trae la parte de los dos. Para
-        # contarla una vez, todos los muros llevan las reacciones de sus nudos
-        de_pier, sin_pier = set(), set()
-        for tr in tramos:
-            if material_seccion.get(tr[0].seccion) != "albanileria":
-                for q in tr:
-                    (de_pier if q.pier and casos_piers.get(f"{q.nivel}|{q.pier}") else sin_pier).update(mr.get(q.pier or q.label, {}))
-        por_nudos = self.reacciones_muros or bool(de_pier & sin_pier)
         for i_tr, tramo in enumerate(tramos):
             a = tramo[0]
             x1, y1, x2, y2 = ejes[i_tr]
             fp = piers.get(f"{a.nivel}|{a.pier}") if a.pier else None
             fuerzas = _fuerzas_dict(fp)
             if fuerzas is not None:   # estaciones relativas del pier → distancia desde la base del piso (m)
-                fuerzas["estaciones"] = [round(s * alturas.get(a.nivel or "", 1.0), 4) for s in fuerzas["estaciones"]]
+                fuerzas["estaciones"] = [round(s * altura_pier.get((a.nivel or "", a.pier or ""), 1.0), 4) for s in fuerzas["estaciones"]]
             casos_pier = (self.m.fuerzas.piers_casos.get(f"{a.nivel}|{a.pier}", {}) if self.m.fuerzas and a.pier else {})
-            # Sin fuerzas de pier, los muros de la base llevan las reacciones de sus nudos (cimentación): las de todos
+            # Los muros de la base llevan las reacciones de sus nudos (cimentación, como las transmite ETABS): las de todos
             # los paños del tramo (un muro sin pier dividido en paños trae una etiqueta por paño)
-            reac = [] if (casos_pier and not por_nudos) or not self.m.fuerzas else \
+            reac = [] if not self.m.fuerzas or a.nivel != nivel_base else \
                 list({n: r for k in dict.fromkeys(q.pier or q.label for q in tramo) for n, r in mr.get(k, {}).items()}.values())
             placas.append(PlacaDTO(id=a.id, label=a.pier or conectados.get(i_tr, a.label), x1=x1, y1=y1, x2=x2, y2=y2,
                                    espesor=round(a.espesor, 3), nivel=a.nivel, seccion=a.seccion, fuerzas=fuerzas,
                                    fuerzas_casos=casos_pier, reacciones_base=reac,
                                    fc=self._fc_muro(secciones_area.get(a.seccion)),
                                    Ec=self._ec(secciones_area.get(a.seccion)) or None, nu=self._nu(secciones_area.get(a.seccion)),
-                                   paneles=[[q.x1, q.y1, q.x2, q.y2] for q in tramo] if len(tramo) > 1 else [],
+                                   paneles=[[q.x1, q.y1, q.x2, q.y2] for q in tramo] if len(tramo) > 1 else [], tope=topes[i_tr],
                                    material="albanileria" if material_seccion.get(a.seccion) == "albanileria" else "concreto"))
         return placas
 
@@ -913,6 +1046,9 @@ class ConversorEdificio:
         sec = self.secciones.get(seg_medio.barra.seccion)
         t3, t2 = self._medidas(seg_medio.barra.seccion)
         h, b = round(t3 * 100, 1), round(t2 * 100, 1)
+        perfil = self._perfil_tramo(cadena, s_izq, s_der, bordes)
+        if perfil:
+            h, b = round(max(p[1] for p in perfil), 1), round(min(p[2] for p in perfil), 1)
         fc, fy = self._materiales(sec, seg_medio.barra.seccion)
 
         campos = {k: np.zeros(N_ESTACIONES) for k in ("Mmax", "Mmin", "Vmax", "Vmin", "Tmax", "Tmin")}
@@ -970,7 +1106,7 @@ class ConversorEdificio:
             caso_sismo="SX" if abs(linea.u[0]) >= abs(linea.u[1]) else "SY",
             liberado_izq=not math.isnan(bordes[0]) and self._liberado_m3(cadena, s_izq, bordes[0], "izq"),
             liberado_der=not math.isnan(bordes[1]) and self._liberado_m3(cadena, s_der, bordes[1], "der"),
-            L_modelo=round(max(L_n, nudo_d - nudo_i), 4))
+            L_modelo=round(max(L_n, nudo_d - nudo_i), 4), perfil=perfil)
 
     @staticmethod
     def _segmento_en(cadena: List[_Segmento], s: float, preferir_siguiente: bool = False) -> _Segmento:

@@ -4,6 +4,7 @@
 import { asRequerido, rhoMax } from "../lib/norma";
 import type { BarraDespiece, Cara, Cota, CurvaTramo, EdicionBarra, PayloadDiseno } from "../types/beamDTO";
 import { areaBarra, diamBarra } from "./aceros";
+import { largoInclinado, seccionEn, subidaFondo, trazoBarra } from "./perfilViga";
 import { anclajePlaca, anclarEnApoyo, ldE060, llegaAlApoyo, maxBarrasCapa, peralteEfectivo, REC_ANCLAJE_APOYO, seccionesDePayload, type Recalculo, type SeccionTramo } from "./capacidad";
 
 const SEP_NIVEL = 0.045;      // json_exporter.SEPARACION_NIVEL_DIBUJO (el payload trae el paso de cada cara)
@@ -169,11 +170,11 @@ const rangoZona = (c: CurvaTramo, lado: LadoZona): number[] => {
 /** Sección de la zona donde más acero falta (`falta` = 0 si el colocado alcanza). */
 export function faltaEnZona(p: PayloadDiseno, rec: Recalculo, z: ZonaBaston): Falta {
   const c = rec.curvas[z.tramoIdx];
-  const s = seccionesDePayload(p)[z.tramoIdx];
+  const sTramo = seccionesDePayload(p)[z.tramoIdx];
   const cfg = p.viga.config;
   let mejor: Falta = { x: c.x_global[Math.floor(c.x_global.length / 2)], req: 0, col: 0, falta: 0 };
   rangoZona(c, z.lado).forEach((i) => {
-    const x = c.x_global[i];
+    const x = c.x_global[i], s = seccionEn(sTramo, p.tramos_render[z.tramoIdx], x);
     const en = aceroEn(rec.barras, x, z.cara, s);
     const d = peralteEfectivo(cfg, s, en.db || 1.588, en.capas);
     const Mu = Math.abs(z.cara === "sup" ? c.Mu_neg[i] : c.Mu_pos[i]);
@@ -334,12 +335,13 @@ export function proponerBaston(p: PayloadDiseno, rec: Recalculo, z: ZonaBaston, 
   const yCorr = cara === "sup"
     ? t.y_tope - (s.rec_libre + s.db_estribo + diamBarra(p.resumen_diseno.corridas.sup.diametro) / 2) / 100
     : t.y_fondo + (s.rec_libre + s.db_estribo + diamBarra(p.resumen_diseno.corridas.inf.diametro) / 2) / 100;
-  const y = yCorr + signo * (p.geometria_global.paso_nivel?.[cara] ?? SEP_NIVEL) * nivel;
+  const y = yCorr + signo * (p.geometria_global.paso_nivel?.[cara] ?? SEP_NIVEL) * nivel + (cara === "inf" ? subidaFondo(p, x0!) : 0);
+  const recto = trazoBarra(p, cara, x0!, x1!, y);
   const geom: number[][] = [];
   if (gIni > 0) geom.push([x0!, y + signo * gIni]);
-  geom.push([x0!, y], [x1!, y]);
-  if (gFin > 0) geom.push([x1!, y + signo * gFin]);
-  const L = redondearArriba(x1! - x0! + gIni + gFin);
+  geom.push(...recto);
+  if (gFin > 0) geom.push([x1!, recto[recto.length - 1][1] + signo * gFin]);
+  const L = redondearArriba(x1! - x0! + gIni + gFin + largoInclinado(p, cara, x0!, x1!));
 
   let i = 1;
   const base = `AGREGADO_${cara.toUpperCase()}_T${k + 1}_${z.lado.toUpperCase()}`;

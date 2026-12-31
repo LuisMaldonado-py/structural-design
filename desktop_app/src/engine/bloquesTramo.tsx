@@ -8,7 +8,8 @@ import { esTramoChato, sistemaTramo } from "../lib/sistemaViga";
 import type { Cara, EdicionEstribo, PayloadDiseno, SistemaEstructural, TramoRender } from "../types/beamDTO";
 import { areaBarra, diamBarra } from "./aceros";
 import { textoBastones } from "./bastones";
-import { analizarSeccionDoble, finConfinamiento, peralteEfectivo, separacionEn, phiMnExacto, seccionesDePayload, verificarGanchos, type AnalisisSeccionDoble, type Recalculo, type SeccionTramo } from "./capacidad";
+import { esCartela, seccionEn } from "./perfilViga";
+import { analizarSeccionDoble, corteEn, finConfinamiento, peralteEfectivo, separacionEn, phiMnExacto, seccionesDePayload, verificarGanchos, type AnalisisSeccionDoble, type Recalculo, type SeccionTramo } from "./capacidad";
 import { disenoTorsion } from "./torsion";
 
 export const f2 = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : "-");
@@ -129,8 +130,11 @@ function datosFlexionTramo(
   const ai = t.apoyo_izq as number;
   const ad = t.apoyo_der as number;
   const { fc, fy } = sec;
-  const b = sec.b;
   const h = sec.h;
+  // Sección de cada columna de la tabla (sup. izq., sup. der., inf. izq., centro, inf. der.): en una cartela cambia
+  const xCol = tr ? [tr.x_inicio, tr.x_fin, tr.x_inicio, tr.x_inicio + Number(t.balancin?.x_Mu_max ?? (tr.x_fin - tr.x_inicio) / 2), tr.x_fin] : [];
+  const secDe = (j: number): SeccionTramo => seccionEn(sec, tr, xCol[j] ?? 0);
+  const hI = secDe(0).h, hD = secDe(1).h, hC = secDe(3).h;
 
   const d1Sup = peralteEfectivo(cfg, sec, diamBarra(det.corridas.sup.diametro) || 1.588, 1);
   const dcSupBase = Math.max(3, h - d1Sup);
@@ -142,7 +146,7 @@ function datosFlexionTramo(
     const db = bs.length ? Math.max(...bs.map((q) => diamBarra(q.diametro))) : 1.588;
     const corrBs = bs.filter((q) => q.tipo.startsWith("CORRIDA"));
     const fmt = (arr: typeof bs) => (arr.length ? arr.map((q) => `${q.cantidad}Ø${q.diametro}`).join(" + ") : "-");
-    return { As, d: peralteEfectivo(cfg, sec, db, capas), corr: fmt(corrBs), bas: textoBastones(bs) };
+    return { As, d: peralteEfectivo(cfg, seccionEn(sec, tr, x), db, capas), corr: fmt(corrBs), bas: textoBastones(bs) };
   };
 
   // Bastones de cada sección: las mismas barras que suman su As, del motor (un diseño guardado antes no los trae: por su
@@ -160,11 +164,11 @@ function datosFlexionTramo(
     const sC = aceroEnX(xC, "sup"), iC = aceroEnX(xC, "inf");
     const sD = aceroEnX(xD, "sup"), iD = aceroEnX(xD, "inf");
     rawCols = [
-      { etiqueta: "Bastón sup. izq.", Mu: cap.izq.Mu_neg, d: sI.d, As: sI.As, As_c: iI.As, d_c: Math.max(3, h - iI.d), corr: sI.corr, bas: sI.bas },
-      { etiqueta: "Bastón sup. der.", Mu: cap.der.Mu_neg, d: sD.d, As: sD.As, As_c: iD.As, d_c: Math.max(3, h - iD.d), corr: sD.corr, bas: sD.bas },
-      { etiqueta: "Bastón inf. izq.", Mu: cap.izq.Mu_pos, d: iI.d, As: iI.As, As_c: sI.As, d_c: Math.max(3, h - sI.d), corr: iI.corr, bas: iI.bas },
-      { etiqueta: "Centro inf.", Mu: cap.centro.Mu_pos, d: iC.d, As: iC.As, As_c: sC.As, d_c: Math.max(3, h - sC.d), corr: iC.corr, bas: iC.bas },
-      { etiqueta: "Bastón inf. der.", Mu: cap.der.Mu_pos, d: iD.d, As: iD.As, As_c: sD.As, d_c: Math.max(3, h - sD.d), corr: iD.corr, bas: iD.bas },
+      { etiqueta: "Bastón sup. izq.", Mu: cap.izq.Mu_neg, d: sI.d, As: sI.As, As_c: iI.As, d_c: Math.max(3, hI - iI.d), corr: sI.corr, bas: sI.bas },
+      { etiqueta: "Bastón sup. der.", Mu: cap.der.Mu_neg, d: sD.d, As: sD.As, As_c: iD.As, d_c: Math.max(3, hD - iD.d), corr: sD.corr, bas: sD.bas },
+      { etiqueta: "Bastón inf. izq.", Mu: cap.izq.Mu_pos, d: iI.d, As: iI.As, As_c: sI.As, d_c: Math.max(3, hI - sI.d), corr: iI.corr, bas: iI.bas },
+      { etiqueta: "Centro inf.", Mu: cap.centro.Mu_pos, d: iC.d, As: iC.As, As_c: sC.As, d_c: Math.max(3, hC - sC.d), corr: iC.corr, bas: iC.bas },
+      { etiqueta: "Bastón inf. der.", Mu: cap.der.Mu_pos, d: iD.d, As: iD.As, As_c: sD.As, d_c: Math.max(3, hD - sD.d), corr: iD.corr, bas: iD.bas },
     ];
   } else {
     rawCols = [
@@ -175,7 +179,7 @@ function datosFlexionTramo(
         req: nSup[ai].lados.der?.As_req,
         As: cap.izq.As_sup,
         As_c: cap.izq.As_inf,
-        d_c: Math.max(3, h - cap.izq.d_inf),
+        d_c: Math.max(3, hI - cap.izq.d_inf),
         corr: det.corridas.sup.texto,
         bas: baston(cap.izq.bastones_sup, 0, "sup"),
       },
@@ -186,7 +190,7 @@ function datosFlexionTramo(
         req: nSup[ad].lados.izq?.As_req,
         As: cap.der.As_sup,
         As_c: cap.der.As_inf,
-        d_c: Math.max(3, h - cap.der.d_inf),
+        d_c: Math.max(3, hD - cap.der.d_inf),
         corr: det.corridas.sup.texto,
         bas: baston(cap.der.bastones_sup, 1, "sup"),
       },
@@ -227,26 +231,28 @@ function datosFlexionTramo(
   }
 
   const aciFlex = cfg.criterios_aci !== false;
-  const conMinimo = (As: number, d: number): number =>
-    Math.max(As, asMinExigido(As, asMin(fc, fy, b, h, d, aciFlex), permite43(sistema, cfg.regla_4_3 !== false)));
-  const cols: ColFlexion[] = rawCols.map((c) => {
-    const doble = analizarSeccionDoble(c.Mu, c.As, c.d, c.As_c, c.d_c, sec, cfg.considerar_as_compresion, rhoMax(fc, fy, sistema),
+  const conMinimo = (As: number, d: number, q: SeccionTramo): number =>
+    Math.max(As, asMinExigido(As, asMin(fc, fy, q.b, q.h, d, aciFlex), permite43(sistema, cfg.regla_4_3 !== false)));
+  const cols: ColFlexion[] = rawCols.map((c, j) => {
+    const doble = analizarSeccionDoble(c.Mu, c.As, c.d, c.As_c, c.d_c, secDe(j), cfg.considerar_as_compresion, rhoMax(fc, fy, sistema),
       sistema === "porticos" ? 0.025 : Infinity);
     // ϕMn solo con el acero en tracción, como el motor; con A' solo donde la sección lo exige (As > ρmáx·b·d)
     const phiDiseno = cfg.considerar_as_compresion && c.As > doble.As_max_base + 1e-6 ? doble.phiMn_con_As : doble.phiMn_sin_As;
     // Si el análisis pide menos que el mínimo: 4/3·As donde la norma lo admite (permite43); si no, siempre el mínimo
-    return { ...c, doble, phiDiseno, asReq: conMinimo(doble.As_req, c.d) };
+    return { ...c, doble, phiDiseno, asReq: conMinimo(doble.As_req, c.d, secDe(j)) };
   });
   // Arriba al centro (no va en la tabla): lo que sobra ahí también cubre torsión
   const supC = hayEdicionBarras && tr ? aceroEnX((tr.x_inicio + tr.x_fin) / 2, "sup") : { As: cap.centro.As_sup ?? 0, d: cap.centro.d_sup ?? d1Sup };
-  const excSupCentro = supC.As - conMinimo(asRequerido(cap.centro.Mu_neg ?? 0, b, supC.d, fc, fy), supC.d);
+  const sMed = seccionEn(sec, tr, tr ? (tr.x_inicio + tr.x_fin) / 2 : 0);
+  const excSupCentro = supC.As - conMinimo(asRequerido(cap.centro.Mu_neg ?? 0, sMed.b, supC.d, fc, fy), supC.d, sMed);
 
-  const asMinCol = (c: ColFlexion) => asMin(fc, fy, b, h, c.d, aciFlex);
+  const secCol = (c: ColFlexion) => secDe(cols.indexOf(c));
+  const asMinCol = (c: ColFlexion) => asMin(fc, fy, secCol(c).b, secCol(c).h, c.d, aciFlex);
   const asRequeridoCol = (c: ColFlexion) => c.asReq;
   const def: [string, string, (c: ColFlexion) => string | ReactNode, (c: ColFlexion) => string][] = [
     ["Mu", "tonf·m", (c) => f2(c.Mu), (c) => f2(c.Mu)],
-    ["b", "cm", () => fDim(b), () => fDim(b)],
-    ["h", "cm", () => fDim(h), () => fDim(h)],
+    ["b", "cm", (c) => fDim(secCol(c).b), (c) => fDim(secCol(c).b)],
+    ["h", "cm", (c) => fDim(secCol(c).h), (c) => fDim(secCol(c).h)],
     ["d", "cm", (c) => f1(c.d), (c) => f1(c.d)],
     ["As del análisis", "cm²", (c) => f2(c.doble.As_req), (c) => f2(c.doble.As_req)],
     ["As mín", "cm²", (c) => f2(asMinCol(c)), (c) => f2(asMinCol(c))],
@@ -454,6 +460,10 @@ export function calcularBloquesTramo(
     const verFlex = filasVerifFlexion(p, k, sec, flex.cols, rec, sis);
 
     const Ln = t.L_n as number;
+    const xIni = tr?.x_inicio ?? 0, xFin = tr?.x_fin ?? Ln;
+    type Lado = "izq" | "der";
+    /** d, b y h en cm; ϕVc y Vs máx en tonf. */
+    interface Corte { d: number; phiVc: number; vsMax: number; b: number; h: number }
     const b = sec.b;
     const h = sec.h;
     const dCorte = est.d_corte as number;
@@ -525,6 +535,13 @@ export function calcularBloquesTramo(
     const vsReqIzq = Math.max(0, (vuDisIzq - phiVc) / 0.85);
 
     const Av = nRamas * areaBarra(nomEst);
+    // Corte de cada punto: en una cartela, d, ϕVc y Vs máx son los de su sección (en un tramo recto, los del motor)
+    const variable = esCartela(tr);
+    const corteDe = (lado: Lado, dx: number): Corte => {
+      if (!variable) return { d: dCorte, phiVc, vsMax, b, h };
+      const x = lado === "izq" ? xIni + dx : xFin - dx, q = seccionEn(sec, tr, x);
+      return { ...corteEn(p, k, sec, x, { d: peralteEfectivo(cfg, sec, 1.588, 1), phiVc, vsMax }), b: q.b, h: q.h };
+    };
 
     const barrasTramo = rec.barras.filter((q) => tr && q.x_inicio < tr.x_fin - 1e-3 && q.x_fin > tr.x_inicio + 1e-3);
     const dbsLong = barrasTramo.map((q) => diamBarra(q.diametro)).filter((v) => v > 0);
@@ -539,8 +556,6 @@ export function calcularBloquesTramo(
       diamBarra(det.corridas.inf.diametro) || dbLongMin,
     );
 
-    const xIni = tr?.x_inicio ?? 0, xFin = tr?.x_fin ?? Ln;
-    type Lado = "izq" | "der";
     const LADOS: Lado[] = ["izq", "der"];
     /** Separación (m) a dx de una cara: la de su zona y, en lo editado, la que de verdad queda entre los estribos. */
     const sEn = (lado: Lado, dx: number): number => (er ? separacionEn(er, lado === "izq" ? xIni + dx : xFin - dx, xIni, xFin) : est.Snc);
@@ -567,32 +582,33 @@ export function calcularBloquesTramo(
     // Solo gravedad sin estribos cerrados: junto a la cara están los de la transición o el resto, y se revisa desde el primer
     // estribo (5 cm), como el motor (_zona_transicion)
     const sinConf = sis === "no_sismica" && !tieneConf && !est.viga_chata;
-    const vsDe = (s: number) => (s > 1e-6 ? Math.min(vsMax, (Av * sec.fy * dCorte) / (s * 1000)) : 0);
+    const vsDe = (s: number, q: Corte = { d: dCorte, phiVc, vsMax, b, h }) => (s > 1e-6 ? Math.min(q.vsMax, (Av * sec.fy * q.d) / (s * 1000)) : 0);
     /** Separación (cm) y ϕVn junto a una cara. */
     const sCaraCm = (lado: Lado) => (sinConf ? sEn(lado, 0.05) * 100 : ee ? Math.max(sCm, sEn(lado, 0.05) * 100) : sCm);
-    const phiVnCara = (lado: Lado) => (est.viga_chata && cfg.viga_chata_sin_vc_estribos ? phiVc : phiVc + 0.85 * vsDe(sCaraCm(lado)));
+    const phiVnCara = (lado: Lado) => (est.viga_chata && cfg.viga_chata_sin_vc_estribos ? phiVc : corteDe(lado, 0).phiVc + 0.85 * vsDe(sCaraCm(lado), corteDe(lado, 0)));
     const phiVnMax = phiVc + 0.85 * vsMax;
 
     // Separación por corte paso a paso (E.060 11.5), con el Av del estribo elegido: s por cálculo, s por Av mín
     // (11.5.6.3, si Vu > ϕVc/2) y el límite según Vs (11.5.5). s requerido = el menor
     const raizVs = (Math.sqrt(sec.fc) * b * dCorte) / 1000;
+    const raizDe = (q: Corte) => (Math.sqrt(sec.fc) * q.b * q.d) / 1000;
     const sAvMin = (Av * sec.fy) / (Math.max(0.2 * Math.sqrt(sec.fc), 3.5) * b);
     /** Vu ≤ ϕVc/2, criterio ACI 318. */
     const esChico = (Vu: number, phiVcU: number) => aci && Vu <= phiVcU / 2;
-    const limS = (Vs: number, chico: boolean) =>
-      (chico ? Math.min(16 * dbLongMin, 48 * dbEst, b) : Vs <= 1.1 * raizVs ? Math.min(dCorte / 2, 60) : Math.min(dCorte / 4, 30));
+    const limS = (Vs: number, chico: boolean, q: Corte = { d: dCorte, phiVc, vsMax, b, h }) =>
+      (chico ? Math.min(16 * dbLongMin, 48 * dbEst, q.b) : Vs <= 1.1 * raizDe(q) ? Math.min(q.d / 2, 60) : Math.min(q.d / 4, 30));
     // La chata solo por gravedad no necesita estribos donde el concreto alcanza (11.5.6.1; motor: estribos_gravedad)
     const sinExigir = sis === "no_sismica" && esTramoChato(h, cfg.h_max_viga_chata);
-    const detalleS = (Vu: number, phiVcU: number) => {
-      const libre = sinExigir && Vu <= phiVcU + 1e-3;
+    const detalleS = (Vu: number, phiVcU: number, q: Corte = { d: dCorte, phiVc, vsMax, b, h }) => {
+      const libre = (sinExigir || (variable && sis === "no_sismica" && esTramoChato(q.h, cfg.h_max_viga_chata))) && Vu <= phiVcU + 1e-3;
       const Vs = Math.max(0, (Vu - phiVcU) / 0.85);
-      const sCalc = Vs > 1e-6 ? (Av * sec.fy * dCorte) / (Vs * 1000) : null;
+      const sCalc = Vs > 1e-6 ? (Av * sec.fy * q.d) / (Vs * 1000) : null;
       const usaAvMin = !libre && Vu > phiVcU / 2;
-      const chico = esChico(Vu, phiVcU), lim = limS(Vs, chico);
+      const chico = esChico(Vu, phiVcU), lim = limS(Vs, chico, q);
       const criterio = libre ? "Vu ≤ ϕVc (viga chata)" : chico ? "Vu ≤ ϕVc/2 (ACI 318): s ≤ mín(16 db, 48 de, b)"
         : Vs <= 1e-6 ? (usaAvMin ? "ϕVc/2 < Vu ≤ ϕVc: estribos mínimos, s ≤ mín(d/2, 60)" : "Vu ≤ ϕVc/2: s ≤ mín(d/2, 60)")
-          : Vs <= 1.1 * raizVs ? "Vs ≤ 1.1√f'c·b·d: s ≤ mín(d/2, 60)" : "1.1√f'c·b·d < Vs ≤ 2.1√f'c·b·d: s ≤ mín(d/4, 30)";
-      const sReq = Vs > 2.1 * raizVs ? null : libre ? Infinity : Math.min(sCalc ?? Infinity, usaAvMin ? sAvMin : Infinity, lim);
+          : Vs <= 1.1 * raizDe(q) ? "Vs ≤ 1.1√f'c·b·d: s ≤ mín(d/2, 60)" : "1.1√f'c·b·d < Vs ≤ 2.1√f'c·b·d: s ≤ mín(d/4, 30)";
+      const sReq = Vs > 2.1 * raizDe(q) ? null : libre ? Infinity : Math.min(sCalc ?? Infinity, usaAvMin ? sAvMin : Infinity, lim);
       return { Vs, sCalc, usaAvMin, lim, criterio, sReq, libre };
     };
     const sTxt = (v: number | null) => (v === null || !Number.isFinite(v) ? "—" : f1(v));
@@ -611,8 +627,14 @@ export function calcularBloquesTramo(
     const vuA = (dx: number): number => Math.max(...LADOS.map((l) => vuEn(l, dx)));
     // Vu con que se diseñan los estribos de cada extremo
     const vuCara: Record<Lado, number> = sinConf ? { izq: vuEn("izq", 0.05), der: vuEn("der", 0.05) } : { izq: vuDisIzq, der: vuDisDer };
-    const dS = detalleS(vuCara.der, phiVc), iS = detalleS(vuCara.izq, phiVc);
+    // Resistencia máxima de la sección: en una cartela, la cara con menos holgura
+    const maxCorte = !variable ? { vu: vuDisMax, phi: phiVnMax }
+      : LADOS.map((l) => { const q = corteDe(l, 0); return { vu: vuCara[l], phi: q.phiVc + 0.85 * q.vsMax }; }).reduce((m, q) => (q.vu / q.phi > m.vu / m.phi ? q : m));
+    const cD = corteDe("der", 0), cI = corteDe("izq", 0);
+    const dS = detalleS(vuCara.der, cD.phiVc, cD), iS = detalleS(vuCara.izq, cI.phiVc, cI);
 
+    // Cartela: manda el extremo que pide la menor separación, no el de mayor Vu
+    const ladoManda: Lado = Math.min(iS.sReq ?? 0, cI.d / 2) < Math.min(dS.sReq ?? 0, cD.d / 2) ? "izq" : "der";
     // Punto más exigido fuera del confinamiento, con la separación que realmente hay en cada punto (transición o resto)
     let vuEnLo = 0, phiVnResto = phiVc + 0.85 * vsDe(sEn("izq", Ln / 2) * 100);
     // En el confinamiento, So (con su piso de 5 cm) frente al Vu de la cara, como el motor (11.1.1)
@@ -622,16 +644,17 @@ export function calcularBloquesTramo(
     let sinCerrar = false, sFueraCm = sncCm, sCritica = 0, sPideCm = 0;      // sPideCm: la mayor s donde esa chata sí pide estribos
     const peorS = { s: 0, lim: 0, chico: false, veces: 1 + 1e-6 };
     const revisar = (lado: Lado, dx: number, phiVcX: number) => {
-      const vu = vuEn(lado, dx), s = sEn(lado, dx) * 100, phi = phiVcX + 0.85 * vsDe(s);
+      const q = corteDe(lado, dx);
+      const vu = vuEn(lado, dx), s = sEn(lado, dx) * 100, phi = (variable ? q.phiVc : phiVcX) + 0.85 * vsDe(s, q);
       if (vu - phi > vuEnLo - phiVnResto) { vuEnLo = vu; phiVnResto = phi; sCritica = s; }
       if (vu > phiVc + 1e-3) sPideCm = Math.max(sPideCm, s);
     };
     const revisarS = (lado: Lado, dx: number) => {
-      const vu = vuEn(lado, dx), s = sEn(lado, dx) * 100;
+      const vu = vuEn(lado, dx), s = sEn(lado, dx) * 100, q = corteDe(lado, dx), phiVc = q.phiVc;
       sFueraCm = Math.max(sFueraCm, s);
       if (vu > phiVc + 1e-3) sPideCm = Math.max(sPideCm, s);
       if (s <= S_MIN_CM + 1e-6 || (sinExigir && vu <= phiVc)) return;
-      const chico = esChico(vuA(dx), phiVc), lim = limS(Math.max(0, (vu - phiVc) / 0.85), chico);
+      const chico = esChico(variable ? vu : vuA(dx), phiVc), lim = limS(Math.max(0, (vu - phiVc) / 0.85), chico, q);
       if (s / lim > peorS.veces) Object.assign(peorS, { s, lim, chico, veces: s / lim });
     };
     LADOS.filter((l) => vuCara[l] > phiVc + 1e-3).forEach((l) => { sPideCm = Math.max(sPideCm, sCaraCm(l)); });
@@ -674,7 +697,7 @@ export function calcularBloquesTramo(
       [etqVuDis, "tonf", f2(vuCara.der), f2(vuCara.izq)],
       [
         est.formula_vc === "detallada" ? "ϕVc (fórmula detallada 11.3.2)" : "ϕVc = ϕ·0.53√f'c·b·d",
-        "tonf", f2(phiVc), f2(phiVc),
+        "tonf", f2(cD.phiVc), f2(cI.phiVc),
       ],
       ["Vs = (Vu − ϕVc)/ϕ", "tonf", f2(dS.Vs), f2(iS.Vs)],
       ["Estribo", "-", `Ø${nomEst} · ${nRamas} ramas`, `Ø${nomEst} · ${nRamas} ramas`],
@@ -683,7 +706,7 @@ export function calcularBloquesTramo(
       ["s máx. por Av mín = Av·fy/(máx(0.2√f'c, 3.5)·b)", "cm", dS.usaAvMin ? f1(sAvMin) : "—", iS.usaAvMin ? f1(sAvMin) : "—"],
       ["Criterio de s", "-", dS.criterio, iS.criterio],
       ["s requerido", "cm", dS.sReq === null ? "No se puede diseñar" : sTxt(dS.sReq), iS.sReq === null ? "No se puede diseñar" : sTxt(iS.sReq)],
-      ["s máx. en confinamiento", "cm", f1(sMaxConfCm), f1(sMaxConfCm)],
+      ["s máx. en confinamiento", "cm", f1(variable ? Math.min(sMaxConfCm, cD.d / 2) : sMaxConfCm), f1(variable ? Math.min(sMaxConfCm, cI.d / 2) : sMaxConfCm)],
       ["s colocado (zona de confinamiento)", "cm", f1(sCaraCm("der")), f1(sCaraCm("izq"))],
       ["ϕVn = ϕ(Vc + Vs)", "tonf", f2(phiVnCara("der")), f2(phiVnCara("izq"))],
       ["ϕVn ≥ Vu", "-", <Estado ok={phiVnCara("der") >= vuCara.der - 1e-3} />, <Estado ok={phiVnCara("izq") >= vuCara.izq - 1e-3} />],
@@ -693,9 +716,10 @@ export function calcularBloquesTramo(
     const artConf = cfg.norma_e060 === "2019" ? "2019" : sis === "porticos" ? "21.5.3.2" : "21.4.4.4";
     const artFuera = cfg.norma_e060 === "2019" ? "2019" : sis === "porticos" ? "21.5.3.4" : "21.4.4.5";
     const s1MaxCm = 5;
-    const vuCentro = vuA(Ln / 2), chicoCentro = esChico(vuCentro, phiVc);
-    const vsReqResto = Math.max(0, vuCentro / 0.85 - phiVc / 0.85);
-    const limFuera = limS(vsReqResto, chicoCentro);
+    const cM = corteDe("izq", Ln / 2);
+    const vuCentro = vuA(Ln / 2), chicoCentro = esChico(vuCentro, cM.phiVc);
+    const vsReqResto = Math.max(0, vuCentro / 0.85 - cM.phiVc / 0.85);
+    const limFuera = limS(vsReqResto, chicoCentro, cM);
     // La separación del resto frente a su límite al centro; en lo editado, si ahí cumple, el punto que peor lo pasa
     const pasaCentro = sncCm > limFuera + 1e-6, exento = pasaCentro && sinExigir && vuCentro <= phiVc;
     const sResto = (pasaCentro && !exento) || !peorS.s ? { s: sncCm, lim: limFuera, chico: chicoCentro, exento } : { ...peorS, exento: false };
@@ -755,7 +779,7 @@ export function calcularBloquesTramo(
           ...(sis !== "no_sismica" ? [{ desc: "ϕVn ≥ Vu en el confinamiento", norma: "11.5", unidad: "tonf", lim: f2(vuDisMax), col: f2(phiVnConf), ok: phiVnConf >= vuDisMax - 1e-3 }] : []),
           ...(hayFuera ? [{ desc: "ϕVn ≥ Vu fuera del confinamiento", norma: "11.5", unidad: "tonf", lim: f2(vuEnLo), col: f2(phiVnResto), ok: phiVnResto >= vuEnLo - 1e-3 }] : []),
           ...(sConAvMin > 0 ? [{ desc: "Av ≥ Av mín: s ≤ Av·fy / (máx(0.2√f'c, 3.5)·b)", norma: "11.5.6.3", unidad: "cm", lim: f1(sAvMin), col: f1(sConAvMin), ok: sConAvMin <= sAvMin + 1e-6 }] : []),
-          { desc: "Vu diseño ≤ ϕVn máx (Vs ≤ 2.1√f'c·b·d)", norma: "11.5.7.9", unidad: "tonf", lim: f2(phiVnMax), col: f2(vuDisMax), ok: vuDisMax <= phiVnMax + 1e-3 },
+          { desc: "Vu diseño ≤ ϕVn máx (Vs ≤ 2.1√f'c·b·d)", norma: "11.5.7.9", unidad: "tonf", lim: f2(maxCorte.phi), col: f2(maxCorte.vu), ok: maxCorte.vu <= maxCorte.phi + 1e-3 },
           // Torsión: la fila del umbral solo informa si se desprecia; decide la resistencia máxima de la sección (biela)
           ...(est.torsion
             ? [{
@@ -767,7 +791,7 @@ export function calcularBloquesTramo(
                 ok: true,
                 ...(est.torsion.requiere_diseno ? { estado: "Se diseña" } : {}),
               }, ...(est.torsion.requiere_diseno ? [{
-                desc: "Torsión: resistencia máxima de la sección (D/C ≤ 1)",
+                desc: `Torsión: resistencia máxima de la sección (D/C ≤ 1)${est.torsion.h_biela ? ` · h = ${est.torsion.h_biela} cm` : ""}`,
                 norma: "11.6.3.1",
                 unidad: "-",
                 lim: "1.00",
@@ -821,13 +845,24 @@ export function calcularBloquesTramo(
       const dx = (curva!.x_global[i] ?? 0) - (tr?.x_inicio ?? 0);
       return dx >= lo - 1e-6 && dx <= Ln - lo + 1e-6;
     }), 0) : 0;
-    const torsion = tuAbs ? disenoTorsion({
+    // Cartela: cada cara con su sección, su Tu y su Vu; se informa la más exigida
+    const torsionCara = (lado: Lado) => {
+      const q = corteDe(lado, 0), i = lado === "izq" ? 0 : tuAbs!.length - 1, Vs = Math.max(0, (vuCara[lado] - q.phiVc) / 0.85);
+      return { b: q.b, h: q.h, Tu: tuAbs![i], ...disenoTorsion({
+        fc: sec.fc, fy: sec.fy, b: q.b, h: q.h, recLibre: sec.rec_libre, dbEst, areaEst: areaBarra(nomEst), nRamas, d: q.d,
+        Tu: tuAbs![i], TuCentro: tuAbs![i], Vu: vuCara[lado], Vs, VsCentro: Vs,
+        excedentes: [lado === "izq" ? { sup: sobra(0), inf: sobra(2) } : { sup: sobra(1), inf: sobra(4) }],
+        compatibilidad: torsionCompatibilidad(cfg, k), sEstribo: Math.max(sCm, sncCm), dbLong: dbLongMax,
+      }) };
+    };
+    const caraT = tuAbs && variable ? LADOS.map(torsionCara).reduce((m, q) => (q.requiere !== m.requiere ? q.requiere : q.dc > m.dc) ? q : m) : null;
+    const torsion = caraT ?? (tuAbs ? disenoTorsion({
       fc: sec.fc, fy: sec.fy, b, h, recLibre: sec.rec_libre, dbEst, areaEst: areaBarra(nomEst), nRamas, d: dCorte,
       Tu: tuCaras, TuCentro: tuFuera,
       Vu: vuDisMax, Vs: Math.max(vsReqDer, vsReqIzq), VsCentro: Math.max(0, (vuA(lo) - phiVc) / 0.85),
       excedentes: [{ sup: sobra(0), inf: sobra(2) }, { sup: flex.excSupCentro, inf: sobra(3) }, { sup: sobra(1), inf: sobra(4) }], compatibilidad: torsionCompatibilidad(cfg, k),
       sEstribo: ee ? Math.max(sCm, sncCm) : Math.max(est.So, est.Snc) * 100, dbLong: dbLongMax,
-    }) : null;
+    }) : null);
     // Estribos editados de un tramo que se diseña por torsión: lo colocado frente a corte + torsión, Ph/8, 30 cm y el
     // estribo mínimo (motor: DisenoTorsion.evaluar_torsion)
     const zonaTorsion = !ee || est.viga_chata || !torsion?.requiere ? null
@@ -851,7 +886,7 @@ export function calcularBloquesTramo(
         : [
             {
               desc: "Torsión despreciable: Tu ≤ ϕT umbral", tex: texTorsion, norma: "11.6.1", unidad: "tonf·m",
-              lim: f2(torsion.umbral), col: f2(Math.max(tuCaras, tuFuera)), ok: true, ...(torsion.requiere ? { estado: "Se diseña" } : {}),
+              lim: f2(torsion.umbral), col: f2(caraT?.Tu ?? Math.max(tuCaras, tuFuera)), ok: true, ...(torsion.requiere ? { estado: "Se diseña" } : {}),
             },
             ...(torsion.requiere ? [{
               desc: "Torsión: resistencia máxima de la sección (D/C ≤ 1)", tex: texBiela, norma: "11.6.3.1", unidad: "-",
@@ -865,17 +900,20 @@ export function calcularBloquesTramo(
       b,
       h,
       torsion,
-      tuTorsion: { caras: tuCaras, fuera: tuFuera },
+      /** Tu de análisis; en una cartela, el de la cara que se informa, con su sección. */
+      tuTorsion: { caras: caraT?.Tu ?? tuCaras, fuera: caraT?.Tu ?? tuFuera, seccion: caraT ? { b: caraT.b, h: caraT.h } : null },
       flex,
       verFlex,
       filasCorteIzq,
       tsvCorteIzq,
       filasFuera,
       /** Columna de filasCorteIzq con el mayor Vu: 2, sismo der. → izq.; 3, sismo izq. → der. */
-      gobierna: vuCara.der >= vuCara.izq ? 3 : 2,
+      gobierna: (variable ? ladoManda === "der" : vuCara.der >= vuCara.izq) ? 3 : 2,
       /** Cortante junto a cada cara. */
       corte: LADOS.map((lado) => ({ lado, vu: vuCara[lado], phiVn: phiVnCara(lado) })),
       conf: {
+        /** Cartela: d (cm) del extremo que manda los estribos. */
+        ...(variable ? { dCara: corteDe(ladoManda, 0).d } : {}),
         vigaChata: !!est.viga_chata, artConf, artFuera, s1MaxCm, s1Cm, dCorte, dbLongMin, multDbLong, dbEst, topeConfCm,
         sMaxConfCm, loReal, sCm, sncCm, tieneConf, sinConf, d4, usa24de: lim.usa24de, d4Min15: lim.d4Min15,
         /** Rama de s máx. fuera del confinamiento (las mismas condiciones de limFuera), para escribir su fórmula. */

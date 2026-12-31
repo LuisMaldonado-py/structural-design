@@ -115,10 +115,11 @@ class FuenteEtabs:
                                    "o deje la ruta vacía para importar el modelo abierto.")
         return conector
 
-    def modelo_abierto(self) -> Optional[str]:
-        """Archivo del modelo abierto en la instancia activa de ETABS (None si no hay una accesible)."""
+    def modelo_abierto(self, preferido: Optional[str] = None) -> Optional[str]:
+        """Archivo del modelo abierto en ETABS (None si no hay uno accesible). Con varios ETABS abiertos, el de
+        ``preferido`` si alguno lo tiene."""
         from .oapi.conector import ConectorEtabs
-        conector = ConectorEtabs()
+        conector = ConectorEtabs(ruta_modelo=preferido)
         try:
             conector.conectar(intentar_abrir_si_falla=False)
             return str(conector.sap_model.GetModelFilename(True)) or None

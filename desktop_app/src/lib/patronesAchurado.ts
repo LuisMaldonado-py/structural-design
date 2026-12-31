@@ -136,10 +136,17 @@ export function segmentosAchurado(a: AchuradoPlano): number[] {
   return out;
 }
 
+/** Relleno lleno (SOLID: puntas de flecha, puntos y marcas de los detalles típicos): su trayecto es el contorno. */
+export const esLleno = (a: AchuradoPlano): boolean => (a.patron as string) === "SOLID";
+
 const cache = new WeakMap<AchuradoPlano, string>();
 /** Trayecto SVG del achurado en metros (una sola vez por achurado). */
 export function trayectoAchurado(a: AchuradoPlano): string {
   let d = cache.get(a);
+  if (d === undefined && esLleno(a)) {
+    d = a.contornos.map((c) => `M${c.map((q) => q.join(" ")).join("L")}Z`).join("");
+    cache.set(a, d);
+  }
   if (d === undefined) {
     const s = segmentosAchurado(a), partes: string[] = [];
     const f = (v: number) => v.toFixed(4);

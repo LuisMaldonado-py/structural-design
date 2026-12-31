@@ -195,9 +195,10 @@ export interface PuntoPM { clave: string; M: number; P: number; dc: number; text
  *  porque graficosMuro importa este archivo. Así el visor y la memoria dibujan las demandas igual. */
 const PM_VISOR = { curva: "var(--sb-phi)", relleno: "rgba(51,65,85,0.05)", demanda: "#ea8a1a", falla: "#dc2626" };
 
-/** Diagrama de interacción de diseño (ϕPn - ϕMn, curva cerrada) con los pares Pu - Mu de las combinaciones. */
-export function DiagramaPMDiseno({ M, P, puntos, titulo, subtitulo, etM, alerta = false }: {
-  M: number[]; P: number[]; puntos: PuntoPM[]; titulo: string; subtitulo?: string; etM: string; alerta?: boolean;
+/** Diagrama de interacción de diseño (ϕPn - ϕMn, curva cerrada) con los pares Pu - Mu de las combinaciones. `leyenda`: otra
+ *  curva y otros puntos (la nominal, con el Mn de cada combinación). */
+export function DiagramaPMDiseno({ M, P, puntos, titulo, subtitulo, etM, alerta = false, leyenda = ["ϕPn - ϕMn", "Demanda"] }: {
+  M: number[]; P: number[]; puntos: PuntoPM[]; titulo: string; subtitulo?: string; etM: string; alerta?: boolean; leyenda?: [string, string];
 }) {
   const [ref, { w, h }] = useTamano<HTMLDivElement>();
   const [tip, setTip] = useState<string | null>(null);
@@ -221,7 +222,7 @@ export function DiagramaPMDiseno({ M, P, puntos, titulo, subtitulo, etM, alerta 
             </g>
           ))}
           {w >= 260 && h >= 180 && <Leyenda x={e.X(ejeX[0]) + 8} y={h - 52} items={[
-            { color: PM_VISOR.curva, texto: "ϕPn - ϕMn" }, { color: PM_VISOR.demanda, texto: "Demanda", punto: true },
+            { color: PM_VISOR.curva, texto: leyenda[0] }, { color: PM_VISOR.demanda, texto: leyenda[1], punto: true },
           ]} />}
           {alerta && puntos.filter((d) => d.dc > 1).map((d) => (
             <circle key={d.clave} cx={e.X(d.M)} cy={e.Y(d.P)} r={9} fill="rgba(220, 38, 38, 0.1)" stroke="#dc2626" strokeWidth={1.6} strokeDasharray="4 2" pointerEvents="none">

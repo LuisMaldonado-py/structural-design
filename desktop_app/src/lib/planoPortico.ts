@@ -18,10 +18,11 @@
 //   modelo que va sobre un paño es esa solera: la viga se dibuja con su diseño solo donde no hay muro (dinteles).
 // - Niveles NPT de cada piso y NFZ a la izquierda, alturas a la derecha, ejes con burbuja arriba (sin cruzar el pórtico)
 //   y sus cotas abajo.
+import { fondoTramo, subidaTramo } from "../engine/perfilViga";
 import { estribosApoyo, refuerzoColumna, type Refuerzo3D } from "./armado3d";
 import { diametroAlb, posicionesEstribos, seccionAlb, separacionConfinada } from "./albanileria3d";
 import { apoyosVigaCim, columnasBase, baseEdificio, huellaMuro, nivelesCimentacion, placasBase, poligonoCaja, type ApoyoVigaCim } from "./cimentacion";
-import { columnaFisica, ejeFisico, formatoCota, huellaColumna, puntoViga } from "./geometria";
+import { columnaFisica, ejeFisico, formatoCota, huellaColumna, puntoViga, topeColumna } from "./geometria";
 import { cabeTexto, columnaCortada, lienzo, marcaCorte, nivel, rect, restar, rotuloBarra, roturaVertical, type CajaPlano, type Lienzo } from "./lienzoPlano";
 import { dibujarPano } from "./planoAlbanileria";
 import { payloadPlanoViga } from "./payloadPlano";
@@ -115,7 +116,7 @@ export function planoPortico(d: DatosPortico): { plano: PlanoMuro; avisos: strin
       else if (lados.length && lados.every((k) => k < 0)) s0 = s1 - w;
       else [s0, s1] = [(s0 + s1 - w) / 2, (s0 + s1 + w) / 2];
     }
-    return { c, s0, s1, z0: Z(nv.z - nv.altura), z1: Z(nv.z), nivel: nv.nombre };
+    return { c, s0, s1, z0: Z(nv.z - nv.altura), z1: Z(topeColumna(c, nv.z)), nivel: nv.nombre };
   });
   const vigas = ed.vigas.filter((v) => enEje(e, ...ejeFisico(v.x1, v.y1, v.x2, v.y2, v.excentricidad)));
   if (!cols.length && !vigas.length) return null;
@@ -472,8 +473,9 @@ export function planoPortico(d: DatosPortico): { plano: PlanoMuro; avisos: strin
     // Concreto: cara superior e inferior de cada tramo (las columnas ponen sus caras); un volado lleva su cara
     pl.tramos_render.forEach((t) => {
       const a = M.x(t.x_inicio), b = M.x(t.x_fin);
-      [M.y(H), M.y(t.y_fondo)].forEach((y) => L.linea("concreto", "contorno", [[a, y], [b, y]]));
-      [a, b].forEach((x) => { if (!cols.some((c) => c.nivel === v.nivel && x >= c.s0 - 0.02 && x <= c.s1 + 0.02)) L.linea("concreto", "contorno", [[x, M.y(t.y_fondo)], [x, M.y(H)]]); });
+      L.linea("concreto", "contorno", [[a, M.y(H)], [b, M.y(H)]]);
+      L.linea("concreto", "contorno", fondoTramo(t).map(([x, y]): P2 => [M.x(x), M.y(y)]));
+      [a, b].forEach((x, i) => { if (!cols.some((c) => c.nivel === v.nivel && x >= c.s0 - 0.02 && x <= c.s1 + 0.02)) L.linea("concreto", "contorno", [[x, M.y(t.y_fondo + subidaTramo(t, i ? t.x_fin : t.x_inicio))], [x, M.y(H)]]); });
     });
     const yEst = armadoVigaPlano(L, pl, M);
     // Un corte por viga: al centro de su tramo más largo, al lado del rótulo de la corrida

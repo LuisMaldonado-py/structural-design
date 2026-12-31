@@ -13,7 +13,7 @@ import {
   anchoTexto, fmt2, formatoCota, ubicarRotulo, ubicarRotulosBarras, type CajaTexto, type LineaBarra, type LugarTexto, type RotuloBarra, type Trazo,
 } from "../../lib/geometria";
 import { achurado, trayectoAchurado } from "../../lib/patronesAchurado";
-import type { BarraFranja, ResultadoFranja, TramoFranja } from "../../types/losaDTO";
+import { diagramasDe, type BarraFranja, type ResultadoFranja, type TramoFranja } from "../../types/losaDTO";
 
 const FS = 9;                          // como el detallado de vigas
 const DESFASE_GANCHO = 0.05;           // m: el gancho inferior, dentro del superior (como el plano de losas)
@@ -162,12 +162,14 @@ const enX = (pts: [number, number][], x: number): number => {
 };
 
 /** Diagrama de un tramo como en vigas (areaDesde): el área de cada signo sin borde y la curva con su trazo, solo donde
- *  tiene ese signo (el eje y las caras ya los dibujan el eje y los apoyos). */
-function DiagramaTramo({ t, v, X, Y, y0, p }: { t: TramoFranja; v: number[]; X: (s: number) => number; Y: (m: number) => number; y0: number; p: PaletaLosa }) {
+ *  tiene ese signo (el eje y las caras ya los dibujan el eje y los apoyos). Con alternancia de carga viva, los positivos
+ *  salen del máximo de la envolvente y los negativos del mínimo. */
+function DiagramaTramo({ t, max, min, X, Y, y0, p }: { t: TramoFranja; max: number[]; min: number[]; X: (s: number) => number; Y: (m: number) => number; y0: number; p: PaletaLosa }) {
   const n = t.s.length;
-  const y = (signo: 1 | -1, i: number) => Y(signo > 0 ? Math.max(0, v[i]) : Math.min(0, v[i]));
+  const y = (signo: 1 | -1, i: number) => Y(signo > 0 ? Math.max(0, max[i]) : Math.min(0, min[i]));
   const area = (signo: 1 | -1) => `${X(t.s[0])},${y0} ${t.s.map((s, i) => `${X(s)},${y(signo, i)}`).join(" ")} ${X(t.s[n - 1])},${y0}`;
   const curva = (signo: 1 | -1) => {
+    const v = signo > 0 ? max : min;
     let d = "", abierta = false;
     for (let i = 0; i < n - 1; i++) {
       if (signo * v[i] > 1e-9 || signo * v[i + 1] > 1e-9) {
@@ -235,7 +237,7 @@ const redondo = (m: number) => { const paso = 10 ** Math.floor(Math.log10(m * 1.
 /** Mu de cara a cara de los apoyos (positivo hacia abajo, del lado en tracción) y ϕMn del acero colocado. */
 export function GraficoMomentos({ f, w, h, p = PALETA_LOSA_APP, unidad }: { f: ResultadoFranja; w: number; h: number; p?: PaletaLosa; unidad?: string }) {
   const { X } = ejeX(f, w, p);
-  const vals = [...f.tramos.flatMap((t) => [...t.Mu, ...t.capacidad.inf.map((c) => c[1]), ...t.capacidad.sup.map((c) => -c[1])])];
+  const vals = [...f.tramos.flatMap((t) => [...diagramasDe(t).Mmax, ...diagramasDe(t).Mmin, ...t.capacidad.inf.map((c) => c[1]), ...t.capacidad.sup.map((c) => -c[1])])];
   // Aire sobre el mayor de Mu y ϕMn: la línea del ϕMn colocado se ve entera y los rótulos de Mu no quedan sobre ella ni
   // contra el borde
   const mPos = redondo(Math.max(0.05, ...vals)), mNeg = redondo(Math.max(0.05, ...vals.map((v) => -v)));
@@ -245,10 +247,10 @@ export function GraficoMomentos({ f, w, h, p = PALETA_LOSA_APP, unidad }: { f: R
   // ϕMn continua: roja en los tramos donde no alcanza al Mu de su signo; una polilínea por color, como curvaCapacidad
   // de vigas (sin quiebres sueltos en las uniones al acercar)
   const capacidad = (t: TramoFranja, cara: "inf" | "sup") => {
-    const sg = cara === "inf" ? 1 : -1, pts = t.capacidad[cara], trazos: { color: string; d: string }[] = [];
+    const sg = cara === "inf" ? 1 : -1, mu = cara === "inf" ? diagramasDe(t).Mmax : diagramasDe(t).Mmin, pts = t.capacidad[cara], trazos: { color: string; d: string }[] = [];
     pts.slice(0, -1).forEach(([x0, c0], i) => {
       const [x1, c1] = pts[i + 1];
-      const falta = t.s.some((s, j) => s >= x0 - 1e-9 && s <= x1 + 1e-9 && sg * t.Mu[j] > enX(pts, s) + 1e-3);
+      const falta = t.s.some((s, j) => s >= x0 - 1e-9 && s <= x1 + 1e-9 && sg * mu[j] > enX(pts, s) + 1e-3);
       const color = falta ? p.falla : p.resistente, u = trazos[trazos.length - 1];
       if (u?.color === color) u.d += `L${X(x1)},${Y(sg * c1)}`;
       else trazos.push({ color, d: `M${X(x0)},${Y(sg * c0)}L${X(x1)},${Y(sg * c1)}` });
@@ -258,7 +260,7 @@ export function GraficoMomentos({ f, w, h, p = PALETA_LOSA_APP, unidad }: { f: R
   // Apoyo extremo donde rige el momento mínimo (wu·ln²/24): no está en el diagrama; se marca un poco dentro del tramo
   // para no montarse sobre el contorno del apoyo
   const minimos = f.tramos.flatMap((t) => (["izq", "der"] as const).flatMap((clave) => {
-    const q = t.flexion[clave], m = clave === "izq" ? t.Mu[0] : t.Mu[t.Mu.length - 1];
+    const q = t.flexion[clave], mu = diagramasDe(t).Mmin, m = clave === "izq" ? mu[0] : mu[mu.length - 1];
     return q && q.mu <= Math.min(0, m) - 0.01 ? [{ k: `${t.k}${clave}`, x: X(q.x) + (clave === "izq" ? 2 : -2), m, mu: q.mu }] : [];
   }));
   // Valores como en vigas: Mu en cada sección de diseño (en las caras, hacia el tramo) y ϕMn de cada cara al centro de la
@@ -266,7 +268,7 @@ export function GraficoMomentos({ f, w, h, p = PALETA_LOSA_APP, unidad }: { f: R
   const trazosM: Trazo[] = [
     ...trazosApoyos(f, X, Y(-mNeg), Y(mPos), y0),
     ...f.tramos.flatMap((t): Trazo[] => [
-      t.s.map((s, i): [number, number] => [X(s), Y(t.Mu[i])]),
+      ...[diagramasDe(t).Mmax, ...(t.env ? [t.env.Mmin] : [])].map((v) => t.s.map((s, i): [number, number] => [X(s), Y(v[i])])),
       t.capacidad.inf.map(([s, c]): [number, number] => [X(s), Y(c)]),
       t.capacidad.sup.map(([s, c]): [number, number] => [X(s), Y(-c)]),
     ]),
@@ -296,7 +298,7 @@ export function GraficoMomentos({ f, w, h, p = PALETA_LOSA_APP, unidad }: { f: R
     // ϕMn+ donde rige el Mu+ del tramo (el bastón no siempre va centrado: al medio podría caer en su rampa)
     const xc = t.flexion.centro?.x ?? (t.a + t.b) / 2, ci = enX(t.capacidad.inf, xc);
     if (ci >= 0.005) {
-      const falta = t.s.some((s, j) => t.Mu[j] > enX(t.capacidad.inf, s) + 1e-3), tx = fmt2(ci);
+      const falta = t.s.some((s, j) => diagramasDe(t).Mmax[j] > enX(t.capacidad.inf, s) + 1e-3), tx = fmt2(ci);
       out.push({ t: tx, color: falta ? p.falla : p.resistente, lugares: lugaresMedio(X(xc), Y(ci), false, xa, xb, anchoTexto(tx, p.fs - 1)) });
     }
     // ϕMn− en la cara de cada apoyo, donde rige el Mu− (al centro de la luz la losa no lleva acero arriba): uno por
@@ -309,15 +311,15 @@ export function GraficoMomentos({ f, w, h, p = PALETA_LOSA_APP, unidad }: { f: R
       const previo = f.tramos[it - 1];
       if (lado === "izq" && previo?.flexion.der && Math.abs(enX(previo.capacidad.sup, previo.flexion.der.x) - c) < 0.005
           && Math.abs(previo.b - t.a) < 1.5) return;
-      const muCara = Math.min(q.mu, lado === "izq" ? t.Mu[0] : t.Mu[t.Mu.length - 1]), tx = fmt2(c);
+      const mu = diagramasDe(t).Mmin, muCara = Math.min(q.mu, lado === "izq" ? mu[0] : mu[mu.length - 1]), tx = fmt2(c);
       out.push({ t: tx, color: -muCara > c + 1e-3 ? p.falla : p.resistente, lugares: lugaresExtremo(X(q.x), Y(-c), lado === "izq" ? 1 : -1, true) });
     });
     return out;
   });
   return (
     <g fontFamily={p.fuente}>
-      <Titulo p={p} y={12}>Momento último y resistente ({unidad ?? unidadM(f)})</Titulo>
-      {f.tramos.map((t) => <DiagramaTramo key={t.k} t={t} v={t.Mu} X={X} Y={Y} y0={y0} p={p} />)}
+      <Titulo p={p} y={12}>{f.tramos.some((t) => t.env) ? "Envolvente de momento último" : "Momento último"} y resistente ({unidad ?? unidadM(f)})</Titulo>
+      {f.tramos.map((t) => <DiagramaTramo key={t.k} t={t} max={diagramasDe(t).Mmax} min={diagramasDe(t).Mmin} X={X} Y={Y} y0={y0} p={p} />)}
       <EjeDiagrama f={f} X={X} y={y0} p={p} />
       <Apoyos f={f} X={X} y0={Y(-mNeg)} y1={Y(mPos)} p={p} />
       {/* ϕMn baja en rampa donde una barra termina o aún no se desarrolla (ld, o ldg si tiene gancho), como en vigas */}
@@ -344,7 +346,7 @@ export function GraficoCortantes({ f, w, h, p = PALETA_LOSA_APP, unidad, resiste
   const { X } = ejeX(f, w, p);
   const esc = f.tramos.flatMap((t) => t.capacidad_corte);
   // Con aire, como el de momentos: la línea de ϕVc no queda pegada al borde del diagrama ni a la tapa de los apoyos
-  const vmax = redondo(Math.max(0.05, ...esc.map((e) => e[2]), ...f.tramos.flatMap((t) => t.Vu.map(Math.abs))));
+  const vmax = redondo(Math.max(0.05, ...esc.map((e) => e[2]), ...f.tramos.flatMap((t) => [...diagramasDe(t).Vmax, ...diagramasDe(t).Vmin].map(Math.abs))));
   const top = p.titulos ? 22 : 8, bot = 16 + (p.leyendaAbajo ? ALTO_LEYENDA : 0);   // aire para un valor bajo ϕVc
   const y0 = top + (h - top - bot) / 2, kV = (h - top - bot) / 2 / vmax;
   const Y = (v: number) => y0 - v * kV;
@@ -362,7 +364,7 @@ export function GraficoCortantes({ f, w, h, p = PALETA_LOSA_APP, unidad, resiste
   const trazosV: Trazo[] = [
     ...trazosApoyos(f, X, yArriba, yAbajo, y0),
     ...f.tramos.flatMap((t): Trazo[] => [
-      t.s.map((s, i): [number, number] => [X(s), Y(t.Vu[i])]),
+      ...[diagramasDe(t).Vmax, ...(t.env ? [t.env.Vmin] : [])].map((v) => t.s.map((s, i): [number, number] => [X(s), Y(v[i])])),
       ...[1, -1].map((sg) => t.capacidad_corte.flatMap(([a, b, v]): [number, number][] => [[X(a), Y(sg * v)], [X(b), Y(sg * v)]])),
     ]),
     ...criticas.map((q): Trazo => [[X(q.x), y0], [X(q.x), Y(q.v)]]),
@@ -408,9 +410,9 @@ export function GraficoCortantes({ f, w, h, p = PALETA_LOSA_APP, unidad, resiste
   ];
   return (
     <g fontFamily={p.fuente}>
-      <Titulo p={p} y={12}>Cortante último y resistente ({unidad ?? unidadV(f)})</Titulo>
+      <Titulo p={p} y={12}>{f.tramos.some((t) => t.env) ? "Envolvente de cortante último" : "Cortante último"} y resistente ({unidad ?? unidadV(f)})</Titulo>
       {ensanches.map((q) => <rect key={q.clave} x={X(q.a)} y={yArriba} width={X(q.b) - X(q.a)} height={yAbajo - yArriba} fill={p.ensanche} />)}
-      {f.tramos.map((t) => <DiagramaTramo key={t.k} t={t} v={t.Vu} X={X} Y={Y} y0={y0} p={p} />)}
+      {f.tramos.map((t) => <DiagramaTramo key={t.k} t={t} max={diagramasDe(t).Vmax} min={diagramasDe(t).Vmin} X={X} Y={Y} y0={y0} p={p} />)}
       <EjeDiagrama f={f} X={X} y={y0} p={p} />
       <Apoyos f={f} X={X} y0={yArriba} y1={yAbajo} p={p} />
       {/* ϕVc de la sección a lo largo de cada tramo: sube donde hay ensanche; roja si no alcanza a d de la cara */}
@@ -497,6 +499,8 @@ export function GraficoArmado({ f, w, p = PALETA_LOSA_APP, temperatura, onBarra,
   const yBarra = (b: BarraFranja) => (b.cara === "sup" ? yTop + 6 + (b.corrido ? 0 : 4 * b.orden) : yBot - 6 - (b.corrido ? 0 : 4 * b.orden));
   const color = (b: BarraFranja) => (b.corrido ? p.corrida : p.baston);
   const clave = (b: BarraFranja, i: number) => `${b.clave}|${b.orden}|${i}`;
+  // Texto dentro de la losa: con los tonos y el halo del concreto (la viga chata va sin relleno)
+  const sobreConcreto = (y: number) => (!estribos && y - fsR > yTop - 2 && y < yBot + 2 ? "sb-sobre-concreto" : undefined);
   // Trazo de cada barra con sus ganchos; el inferior, metido dentro del superior
   const trazo = (b: BarraFranja) => {
     const y = yBarra(b), g = b.cara === "sup" ? 12 : -12, d = b.cara === "inf" ? DESFASE_GANCHO : 0;
@@ -680,7 +684,7 @@ export function GraficoArmado({ f, w, p = PALETA_LOSA_APP, temperatura, onBarra,
         );
       })}
       {notas.map((q, i) => (
-        <text key={`et${i}`} x={q.x} y={yNota} fontSize={fsR} textAnchor={q.anchor} fill={p.texto} stroke={p.fondo} strokeWidth={2.6} paintOrder="stroke" pointerEvents="none">{q.texto}</text>
+        <text key={`et${i}`} className={sobreConcreto(yNota)} x={q.x} y={yNota} fontSize={fsR} textAnchor={q.anchor} fill={p.texto} stroke={p.fondo} strokeWidth={2.6} paintOrder="stroke" pointerEvents="none">{q.texto}</text>
       ))}
       {corridas.map(({ x, y, b }, i) => (
         <text key={`tc${i}`} x={x} y={y} fontSize={fsR} textAnchor="middle" fill={color(b)} fontWeight={b.fijo ? 700 : undefined}
@@ -690,7 +694,7 @@ export function GraficoArmado({ f, w, p = PALETA_LOSA_APP, temperatura, onBarra,
         const u = ubicados.get(clave(b, i));
         if (!u) return null;
         return (
-          <g key={`tb${i}`} pointerEvents="none">
+          <g key={`tb${i}`} className={sobreConcreto(u.y)} pointerEvents="none">
             {u.guia && <line x1={u.guia[0]} y1={u.guia[1]} x2={u.guia[2]} y2={u.guia[3]} stroke={color(b)} strokeWidth={0.5} opacity={0.75} />}
             <text x={u.x} y={u.y} fontSize={fsR} textAnchor="middle" fill={color(b)} fontWeight={b.fijo || b.largo_fijo ? 700 : undefined}
                   stroke={p.fondo} strokeWidth={2.6} paintOrder="stroke">{b.texto}</text>

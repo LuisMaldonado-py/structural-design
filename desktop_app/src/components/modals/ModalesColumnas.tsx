@@ -17,7 +17,8 @@ import { Ec, Encabezado, Estado, Fig, H2, H3, P, Pie, Sub, TablaMem, TablaParame
 import { InfoTip, VentanaModal } from "./VentanaModal";
 import { gruposEtabs } from "../../lib/pisosEtabs";
 import { formatoCota } from "../../lib/geometria";
-import { nombreSeccion, rotuloEstribosColumna } from "../../lib/planoColumna";
+import { claveContorno } from "../../lib/seccionColumna";
+import { direccionCorte, nombreSeccion, rotuloEstribosColumna, sismoDe, sismoDemandas } from "../../lib/planoColumna";
 import { BarraMemoria, useZoomMemoria } from "./VisorMemoria";
 import { COLOR_SECCION, colorPieza } from "../../lib/coloresSeccion";
 
@@ -91,7 +92,7 @@ const INDEPENDIENTE = "Independiente";
 /** Pisos consecutivos con las mismas columnas (etiqueta, forma y dimensiones) forman un grupo típico. */
 function detectarPisosColumnas(ed: Edificio): Record<string, string> {
   const firma = (nivel: string) => ed.columnas.filter((q) => q.nivel === nivel)
-    .map((q) => `${q.label}:${q.forma ?? "R"}:${q.bx}x${q.by}`).sort().join("|");
+    .map((q) => `${q.label}:${q.forma ?? "R"}:${q.bx}x${q.by}${q.forma === "P" ? claveSeccion(q) : ""}`).sort().join("|");
   const out: Record<string, string> = {};
   const orden = [...ed.niveles].sort((a, b) => a.z - b.z).map((n) => n.nombre);
   let k = 0, i = 0;
@@ -174,11 +175,12 @@ export function claveSeccion(c: Columna): string {
     const alas = [[d.bx, d.tx], [d.by, d.ty]].sort((p, q) => q[0] - p[0] || q[1] - p[1]);
     return `L:${n(alas[0][0])}:${n(alas[0][1])}:${n(alas[1][0])}:${n(alas[1][1])}`;
   }
+  if (c.forma === "P" && c.contorno?.length) return claveContorno(c.contorno);
   const [a, b] = [c.bx * 100, c.by * 100].sort((p, q) => q - p);
   return `R:${n(a)}:${n(b)}`;
 }
 
-const TIPO_SECCION: Record<string, string> = { R: "Rectangular", C: "Circular", T: "En T", L: "En L" };
+const TIPO_SECCION: Record<string, string> = { R: "Rectangular", C: "Circular", T: "En T", L: "En L", P: "Irregular" };
 
 /** Secciones de columnas: un mismo armado para las de igual tipo y dimensión, cada una verificada con sus fuerzas. */
 export function ModalSeccionesColumnas() {
@@ -212,6 +214,11 @@ export function ModalSeccionesColumnas() {
       : k[0] === "C" ? `Ø${v[0]}` : `${v[0]}x${v[1]}`;
   };
   const aceptar = async () => {
+    // Lo editado en una columna irregular (acero, estribos, cargas) es de su grupo de armado, que cambia con la sección uniforme
+    const antes = new Set(cs.config.secciones_uniformes ?? []);
+    const perdidas = Object.entries(cs.ediciones).filter(([g, e]) => e.libre && (ed?.columnas ?? []).some((c) => (c.id === g || cs.resumen[c.id]?.grupo_armado === g)
+      && uniformes.has(claveSeccion(c)) !== antes.has(claveSeccion(c))));
+    if (perdidas.length && !window.confirm(`Cambia el armado compartido: se pierden las ediciones de ${perdidas.length} columna(s). ¿Continuar?`)) return;
     cerrar();
     await cs.aplicarConfig({ ...cs.config, secciones_uniformes: [...uniformes] });
     setMensaje(uniformes.size ? `${uniformes.size} secciones con armado uniforme: pulse «Diseñar todo» para verificarlas con las fuerzas de cada una.` : "Sin secciones uniformes: cada columna lleva su propio armado.");
@@ -232,7 +239,7 @@ export function ModalSeccionesColumnas() {
             <label key={f.clave} className={`flex cursor-pointer items-center gap-2 px-2 py-[5px] ${i % 2 ? "bg-[var(--sb-panel)]" : ""}`} title={[...f.nombres].join(", ")}>
               <input type="checkbox" className="sb-check" checked={uniformes.has(f.clave)} onChange={() => alternar(f.clave)} />
               <span className="w-[70px] font-semibold">{TIPO_SECCION[f.clave[0]]}</span>
-              <span className="flex-1 tabular-nums">{dims(f.clave)}</span>
+              <span className="flex-1 truncate tabular-nums">{f.clave[0] === "P" ? [...f.nombres].join(", ") : dims(f.clave)}</span>
               <span className="w-[86px] text-right text-[var(--sb-text-dim)]">{f.giros.size} {f.giros.size === 1 ? "orientación" : "orientaciones"}</span>
               <span className="w-[120px] text-right text-[var(--sb-text-dim)]">{f.n} columnas · {f.niveles.size} {f.niveles.size === 1 ? "nivel" : "niveles"}</span>
             </label>
@@ -352,7 +359,7 @@ function FigSeccion({ r, n }: { r: ResultadoColumna; n: number }) {
 
 /** Diagramas ϕPn-ϕMn de los dos ejes con sus demandas (las de todo el grupo si es columna patrón): solo la curva de
  *  diseño, con los ejes y las marcas de la memoria de placas. */
-function FigPM({ r, n }: { r: ResultadoColumna; n: number }) {
+export function FigPM({ r, n }: { r: Pick<ResultadoColumna, "diagramas" | "demandas" | "patron" | "ejes_cruzados">; n: number }) {
   const W = 330, H = 300;   // el tamaño del P-M de la memoria de placas
   return (
     <figure className="my-3">
@@ -368,7 +375,7 @@ function FigPM({ r, n }: { r: ResultadoColumna; n: number }) {
           return (
             <Fig key={eje} w={W} h={H}>
               {/* Título como el del visor (P-MX · sismo Y-Y) y con la letra del de placas (GraficoPMEje) */}
-              <text x={W / 2} y={13} fontSize={PM.fs} textAnchor="middle" fill={PM.texto} fontWeight={600}>P-{Mk} · sismo {eje === "x" ? "Y-Y" : "X-X"}</text>
+              <text x={W / 2} y={13} fontSize={PM.fs} textAnchor="middle" fill={PM.texto} fontWeight={600}>P-{Mk} · sismo {sismoDemandas(eje, r)}</text>
               <Ejes2D e={e} xs={xs} ys={ys} etX={`${Mk} = ${eje === "x" ? "M2" : "M3"} (tonf·m)`} etY="P (tonf)" t={PM} />
               <path d={camino(e, dg.M, dg.P)} fill={PM.relleno} stroke={PM.reducido} strokeWidth={1.6} />
               {dem.map((q) => <Marca key={q.clave} x={e.X(q.M)} y={e.Y(q.P)} r={2.4} color={q.dc > 1 ? PM.ce : PM.cp} borde={PM.bordeMarca} />)}
@@ -428,21 +435,100 @@ function origenFuerzas(ed: Edificio | null): string | null {
   return "Fuerzas del modelo original de ETABS.";
 }
 
-function MemoriaColumna({ r, origen }: { r: ResultadoColumna; origen: string | null }) {
-  const s = r.seccion, c = r.confinamiento, ent = r.entrada as { cargas?: Record<string, number[]>; opciones?: { norma_diagrama?: string }; params?: { mpr_por_fy?: boolean } };
-  const cargas = ent.cargas ?? {};
-  const ca = r.capacidad_axial, pt = r.patron;
-  const sistema = (k: string) => NOMBRES_SISTEMA_COL[k as SistemaColumna] ?? k;
-  const mismaRegla = r.cortante.X.capacidad === r.cortante.Y.capacidad;
-  // Dos sistemas: se diseña por dirección y, donde la norma pide una sola condición, rige el más crítico (pórticos, 21.6)
-  const critico = mismaRegla ? "" : sistema(r.cortante.X.capacidad ? r.sistema.X : r.sistema.Y);
+/** Cortante de diseño: por capacidad con Mpr (pórticos y dual II) o el menor de 2Mn/hn y el del análisis con 2.5·S. */
+export function ReglaCapacidad({ capacidad, mprPorFy }: { capacidad: boolean; mprPorFy?: boolean }) {
+  return capacidad
+    ? <Ec f={"V_u = \\frac{M_{pr,sup} + M_{pr,inf}}{h_n} = \\frac{2\\,M_{pr}}{h_n} \\ge V_u^{análisis} \\qquad " + (mprPorFy ? "(M_{pr}:\\ 1.25 f_y,\\ \\phi = 1)" : "(M_{pr} = 1.25\\,M_n)")} ref_={mprPorFy ? "E.060 21.6.5 · Mpr del ACI 318" : "E.060 21.6.5"} />
+    : <Ec f={"V_u = \\min\\left(\\frac{2\\,M_n}{h_n},\\; V_u (2.5\\,S)\\right)"} ref_="E.060 21.4.3" />;
+}
+
+/** Título de la tabla de ResistenciaCorte, numerado por la memoria en su orden; vacío con un solo rectángulo, que no lleva tabla. */
+export const tituloAportes = (k: { aportes: unknown[]; s: number }, T: (t: string) => string): string =>
+  (k.aportes.length > 1 ? T(`Aporte de cada rectángulo${k.s ? ` con s = ${n1(k.s)} cm` : ""} (cm, cm², tonf)`) : "");
+/** ϕVn de una dirección y su comparación con Vud: los datos del rectángulo que resiste o, si son varios (T, L), su tabla. */
+export function ResistenciaCorte({ k, titulo }: { k: Pick<ResultadoColumna["cortante"]["X"], "aportes" | "Vud" | "phiVn" | "dc" | "s">; titulo: string }) {
+  const a = k.aportes[0];
+  return (
+    <>
+      {k.aportes.length === 1 ? <>
+        <Ec f={`b_w = ${n1(a.bw)}\\ \\text{cm} \\qquad d = ${n1(a.d)}\\ \\text{cm} \\qquad A_v = ${n2(a.Av)}\\ \\text{cm}^2${k.s ? ` \\qquad s = ${n1(k.s)}\\ \\text{cm}` : ""}`} />
+        <Ec f={`V_c = ${n2(a.Vc)}\\ \\text{tonf} \\qquad V_s = ${n2(a.Vs)}\\ \\text{tonf} \\qquad V_{s,máx} = ${n2(a.Vs_max)}\\ \\text{tonf}`} />
+      </> : a && (
+        <TablaMem titulo={titulo} cab={["Rectángulo", <Sub b="b" s="w" />, "d", <Sub b="A" s="v" />, <Sub b="V" s="c" />, <Sub b="V" s="s" />, <>{<Sub b="V" s="s" />} máx</>]}
+                  filas={k.aportes.map((q) => [q.rol, n1(q.bw), n1(q.d), n2(q.Av), n2(q.Vc), n2(q.Vs), n2(q.Vs_max)])} />
+      )}
+      <Ec f={`V_{ud} = ${n2(k.Vud)}\\ \\text{tonf} \\;${k.Vud <= k.phiVn ? "\\le" : ">"}\\; \\phi V_n = ${n2(k.phiVn)}\\ \\text{tonf} \\qquad (D/C)_{máx} = ${n2(k.dc)}`} />
+    </>
+  );
+}
+/** Resistencia del concreto y de los estribos. */
+export const FormulaCorte = () => <Ec f={"V_c = 0.53\\sqrt{f'_c}\\left(1 + \\frac{N_u}{140 A_g}\\right) b_w d \\qquad V_s = \\frac{A_v f_y d}{s}"} ref_="E.060 11.3" />;
+
+/** Dos sistemas: donde la norma pide una sola condición rige el más crítico (pórticos, 21.6); vacío con una sola regla. */
+const sistemaCritico = (r: ResultadoColumna): string =>
+  (r.cortante.X.capacidad === r.cortante.Y.capacidad ? "" : nombreSistema(r.cortante.X.capacidad ? r.sistema.X : r.sistema.Y));
+const nombreSistema = (k: string): string => NOMBRES_SISTEMA_COL[k as SistemaColumna] ?? k;
+
+// Apartados comunes de la memoria de columnas y la de una columna de sección no típica: funciones, para que las tablas se
+// numeren en su orden
+export const esbeltezMemoria = (r: ResultadoColumna): ReactNode => (
+    <>
+      <Ec f={"\\frac{k\\,l_u}{r} \\le 34 - 12\\,\\frac{M_1}{M_2} \\le 40" + (r.magnificado === false ? "" : " \\qquad \\delta_{ns} = \\frac{C_m}{1 - P_u / (0.75\\,P_c)} \\ge 1")} ref_="E.060 10.11 a 10.13" />
+      <TablaMem cab={["Eje", <>k·<Sub b="l" s="u" />/r</>, "Límite", <Sub b="δ" s="ns" />, "Pu", <>0.75·<Sub b="P" s="c" /></>, "Resultado"]}
+                filas={Object.entries(r.pandeo).map(([k, q]) => [k, n1(q.klu_r), n1(q.limite), q.delta.toFixed(3), n2(q.Pu), n2(q.phiPcr),
+                  q.despreciable ? "Esbeltez despreciable" : q.cumple ? (r.magnificado === false ? "Sin magnificar" : "Momentos magnificados") : <b>No cumple</b>])} />
+      {r.magnificado === false ? <P>Se diseña con los momentos del análisis, sin magnificación por esbeltez.</P> : <P>Solo magnificación local, con <TexT f="k = 1" /> y <TexT f="C_m = 1" />: se supone que el análisis incluye P-Δ o que el entrepiso no es desplazable (E.060 10.10).</P>}
+    </>
+);
+
+export function confinamientoMemoria(r: ResultadoColumna, T: (t: string) => string): ReactNode {
+  const c = r.confinamiento, critico = sistemaCritico(r), sistema = nombreSistema;
   const ashNudo = r.nudo.map((q) => q.articulo?.startsWith("21.7") ?? false);   // pórticos: Ash (21.7.3); muros: Av (11.11.2)
   const aNudo = ashNudo.every(Boolean) ? "Ash" : ashNudo.some(Boolean) ? "A" : "Av";
   const subA = (a: string): ReactNode => (a.length > 1 ? <Sub b="A" s={a.slice(1)} /> : a);     // Ash → A con subíndice sh
-  /** Cortante de diseño: por capacidad con Mpr (pórticos y dual II) o el menor de 2Mn/hn y el del análisis con 2.5·S. */
-  const reglaVu = (capacidad: boolean) => (capacidad
-    ? <Ec f={"V_u = \\frac{M_{pr,sup} + M_{pr,inf}}{h_n} = \\frac{2\\,M_{pr}}{h_n} \\ge V_u^{análisis} \\qquad " + (ent.params?.mpr_por_fy ? "(M_{pr}:\\ 1.25 f_y,\\ \\phi = 1)" : "(M_{pr} = 1.25\\,M_n)")} ref_={ent.params?.mpr_por_fy ? "E.060 21.6.5 · Mpr del ACI 318" : "E.060 21.6.5"} />
-    : <Ec f={"V_u = \\min\\left(\\frac{2\\,M_n}{h_n},\\; V_u (2.5\\,S)\\right)"} ref_="E.060 21.4.3" />);
+  return (
+    <>
+      <Ec f={`L_o = \\max\\left(\\frac{h_n}{6},\\ \\max(b, h),\\ 50\\ \\text{cm}\\right) = ${c.Lo.toFixed(0)}\\ \\text{cm} \\qquad S_o = ${c.So.toFixed(1)}\\ \\text{cm} \\qquad S = ${c.S.toFixed(1)}\\ \\text{cm}`} ref_={`E.060 ${c.articulo}`} />
+      {/* Cada término de So y S con su cláusula; en negrita el que rige */}
+      <TablaMem titulo={T("Separación de los estribos (cm)")} cab={["Separación", "E.060", "Criterio", "Valor"]} centro={[0, 1]}
+                filas={([["S_o", c.articulo_So, c.terminos_So], ["S", c.articulo_S, c.terminos_S]] as const).flatMap(([sim, art, t]) => {
+                  const menor = Math.min(...Object.values(t));
+                  return Object.entries(t).map(([k, v], i) => [i ? "" : <TexT f={sim} />, i ? "" : art, terminoSeparacion(k), Math.abs(v - menor) < 1e-6 ? <b>{n1(v)}</b> : n1(v)]);
+                })} />
+      {critico && c.sistema_So && <P>Se calcularon en cada dirección con su sistema y rige la menor: <TexT f="S_o" /> del sistema {minInicial(sinClausula(sistema(c.sistema_So)))} y <TexT f="S" /> del sistema {minInicial(sinClausula(sistema(c.sistema_S ?? "")))}.</P>}
+      {/* Ash de 21.6.4.1(b): solo pórticos y dual II (21.6); en muros y dual I (21.4.5) no se exige */}
+      {r.ash.some((a) => a.exigido) && <>
+        <Ec f={"A_{sh} \\ge 0.3\\,\\frac{s\\,b_c\\,f'_c}{f_{yt}}\\left(\\frac{A_g}{A_{ch}} - 1\\right) \\qquad A_{sh} \\ge 0.09\\,\\frac{s\\,b_c\\,f'_c}{f_{yt}}"} ref_="E.060 21.6.4.1" />
+        {r.ash.some((a) => a.exigido && a.exento_21_3) && <P>El núcleo confinado resiste por sí solo todas las combinaciones, incluido el sismo: no rige la ecuación (21-3), solo la (21-4) (21.6.4.1 d).</P>}
+        <TablaMem titulo={T("Refuerzo de confinamiento (cm, cm²)")} cab={["Dirección", "s", <Sub b="b" s="c" />, <Sub b="A" s="sh1" />, <Sub b="A" s="sh2" />, <Sub b="A" s="sh" />, "Estado"]}
+                  filas={r.ash.filter((a) => a.exigido).map((a) => [a.rol && a.rol !== "Sección" ? `${a.direccion} · ${a.rol.toLowerCase()}` : a.direccion, n1(a.s), n1(a.bc), a.exento_21_3 ? "—" : n2(a.Ash1), n2(a.Ash2), n2(a.Ash), <Estado key="e" ok={a.estado === "Cumple"} />])} />
+      </>}
+      {r.nudo.length > 0 && <TablaMem titulo={T("Refuerzo transversal en el nudo (cm, cm²)")}
+                cab={["Dirección", "E.060", "s", "b", <>{subA(aNudo)} mín</>, subA(aNudo), "Estado"]}
+                filas={r.nudo.map((q) => [q.direccion, q.articulo ?? "11.11.2", n1(q.s), n1(q.b), n2(q.Av_min), n2(q.Av), <Estado key="e" ok={q.estado === "Cumple"} />])} />}
+      {r.empalme && (r.empalme.T != null
+        ? <P>Empalme por traslape {r.empalme.diametro} en la mitad central{r.empalme.confinado && <>, con estribos a <TexT f="S_o" /></>}: <TexT f={`L_s = ${n1(r.empalme.Ls)}\\ \\text{cm}`} /> ({r.empalme.cabe ? "cabe" : "no cabe"}).</P>
+        : <P>Empalme mecánico {r.empalme.diametro} en la mitad central.</P>)}
+    </>
+  );
+}
+
+export const resumenMemoria = (r: ResultadoColumna): ReactNode => (
+    <>
+      <TablaMem cab={["Verificación", "D/C", "Estado"]} filas={r.verificaciones.map((v) => [v.nombre, v.ratio === null ? "—" : v.ratio > 99 ? "> 99" : n2(v.ratio), <Estado ok={v.cumple} />])} />
+      <P>Resultado: la columna <b>{r.cumple ? "cumple" : r.estado_global === "falta_transversal" ? `no cumple: falta refuerzo transversal (${r.falta_transversal?.join(", ")})` : "no cumple"}</b>.</P>
+    </>
+);
+
+function MemoriaColumna({ r, origen }: { r: ResultadoColumna; origen: string | null }) {
+  const s = r.seccion, ent = r.entrada as { cargas?: Record<string, number[]>; opciones?: { norma_diagrama?: string }; params?: { mpr_por_fy?: boolean } };
+  const cargas = ent.cargas ?? {};
+  const ca = r.capacidad_axial, pt = r.patron;
+  const sistema = nombreSistema;
+  const mismaRegla = r.cortante.X.capacidad === r.cortante.Y.capacidad;
+  // Dos sistemas: se diseña por dirección y, donde la norma pide una sola condición, rige el más crítico (pórticos, 21.6)
+  const critico = sistemaCritico(r);
+  const reglaVu = (capacidad: boolean) => <ReglaCapacidad capacidad={capacidad} mprPorFy={ent.params?.mpr_por_fy} />;
   const de = (o: { nivel: string; label: string }) => `${o.nivel} · ${o.label}`;
   let fig = 0, tab = 0;
   const T = (t: string) => `Tabla ${++tab}. ${t}`;
@@ -463,7 +549,7 @@ function MemoriaColumna({ r, origen }: { r: ResultadoColumna; origen: string | n
         ["A_s", s.texto_acero, "Refuerzo longitudinal"],
         ["A_v", rotuloEstribosColumna(r), "Refuerzo transversal"],
       ]} />
-      <P>Sistema estructural: {r.sistema.X === r.sistema.Y ? sistema(r.sistema.X) : `X-X: ${sistema(r.sistema.X)} · Y-Y: ${sistema(r.sistema.Y)}`}. Controla el extremo {ext(r.extremo).toLowerCase()}.</P>
+      <P>Sistema estructural: {r.sistema.X === r.sistema.Y ? sistema(r.sistema.X) : (r.ejes_cruzados ? ["Y", "X"] as const : ["X", "Y"] as const).map((d) => `${sismoDe(d, r.ejes_cruzados)}: ${sistema(r.sistema[d])}`).join(" · ")}. Controla el extremo {ext(r.extremo).toLowerCase()}.</P>
       {critico && <P>Con dos sistemas, el diseño se hizo por dirección con las disposiciones de cada uno; donde la norma pide una sola condición para la columna se aplican las del sistema más crítico: {minInicial(sinClausula(critico))}.</P>}
       <Ec f={`\\rho = \\frac{A_s}{A_g} = ${(s.rho * 100).toFixed(2)}\\% \\qquad 1\\% \\le \\rho \\le 6\\%`} ref_={critico ? "E.060 10.9.1 y 21.6.3.1" : "E.060 10.9.1"} />
 
@@ -489,11 +575,7 @@ function MemoriaColumna({ r, origen }: { r: ResultadoColumna; origen: string | n
       </>}
 
       <H2>3. Esbeltez</H2>
-      <Ec f={"\\frac{k\\,l_u}{r} \\le 34 - 12\\,\\frac{M_1}{M_2} \\le 40" + (r.magnificado === false ? "" : " \\qquad \\delta_{ns} = \\frac{C_m}{1 - P_u / (0.75\\,P_c)} \\ge 1")} ref_="E.060 10.11 a 10.13" />
-      <TablaMem cab={["Eje", <>k·<Sub b="l" s="u" />/r</>, "Límite", <Sub b="δ" s="ns" />, "Pu", <>0.75·<Sub b="P" s="c" /></>, "Resultado"]}
-                filas={Object.entries(r.pandeo).map(([k, q]) => [k, n1(q.klu_r), n1(q.limite), q.delta.toFixed(3), n2(q.Pu), n2(q.phiPcr),
-                  q.despreciable ? "Esbeltez despreciable" : q.cumple ? (r.magnificado === false ? "Sin magnificar" : "Momentos magnificados") : <b>No cumple</b>])} />
-      {r.magnificado === false ? <P>Se diseña con los momentos del análisis, sin magnificación por esbeltez.</P> : <P>Solo magnificación local, con <TexT f="k = 1" /> y <TexT f="C_m = 1" />: se supone que el análisis incluye P-Δ o que el entrepiso no es desplazable (E.060 10.10).</P>}
+      {esbeltezMemoria(r)}
 
       <H2>4. Flexocompresión</H2>
       <P>Diagrama de interacción por compatibilidad de deformaciones (<TexT f={"\\varepsilon_{cu} = 0.003"} />, bloque de Whitney){r.demandas.criterio === "Radial (P, Mx, My)" ? " en 72 orientaciones del eje neutro" : ""}{ent.opciones?.norma_diagrama ? `; ϕ según ${ent.opciones.norma_diagrama}` : ""}.</P>
@@ -512,58 +594,32 @@ function MemoriaColumna({ r, origen }: { r: ResultadoColumna; origen: string | n
         <TablaMem titulo={T("Envolvente del cortante de diseño del grupo (tonf)")} cab={["Dir.", "Vud", "ϕVn", "D/C", "Columna", "Extremo", "Combinación"]}
                   filas={(["X", "Y"] as const).flatMap((d) => {
                     const e = pt.cortante[d].envolvente;
-                    return e ? [[`${d}-${d}`, n2(e.Vud), n2(e.phiVn), n2(e.dc), de(e), ext(e.extremo), e.combinacion]] : [];
+                    return e ? [[direccionCorte(d, r.ejes_cruzados), n2(e.Vud), n2(e.phiVn), n2(e.dc), de(e), ext(e.extremo), e.combinacion]] : [];
                   })} />
       )}
       {mismaRegla && reglaVu(r.cortante.X.capacidad)}
-      <Ec f={"V_c = 0.53\\sqrt{f'_c}\\left(1 + \\frac{N_u}{140 A_g}\\right) b_w d \\qquad V_s = \\frac{A_v f_y d}{s}"} ref_="E.060 11.3" />
+      <FormulaCorte />
       {(["X", "Y"] as const).map((d) => {
         const k = r.cortante[d];
-        const a = k.aportes[0];
         return (
           <div key={d}>
-            <H3>Dirección {d}-{d}{mismaRegla ? "" : ` · ${sinClausula(sistema(k.sistema))}`}</H3>
+            <H3>Dirección {direccionCorte(d, r.ejes_cruzados)}{mismaRegla ? "" : ` · ${sinClausula(sistema(k.sistema))}`}</H3>
             {!mismaRegla && reglaVu(k.capacidad)}
-            <TablaMem titulo={T(`Cortante de diseño en ${d}-${d} (tonf, tonf·m)`)} cab={["Combinación", "Pu", k.capacidad ? "Mpr" : "Mn", <>2M/<Sub b="h" s="n" /></>, "Vu", <><Sub b="V" s="u" /> (2.5S)</>, <Sub b="V" s="ud" />, "ϕVn", "D/C"]}
+            <TablaMem titulo={T(`Cortante de diseño en ${direccionCorte(d, r.ejes_cruzados)} (tonf, tonf·m)`)} cab={["Combinación", "Pu", k.capacidad ? "Mpr" : "Mn", <>2M/<Sub b="h" s="n" /></>, "Vu", <><Sub b="V" s="u" /> (2.5S)</>, <Sub b="V" s="ud" />, "ϕVn", "D/C"]}
                       filas={k.filas.map((f) => [f.combinacion, n2(f.Pu), n2(f.Mn), n2(f.Vn), n2(f.Vu), n2(f.V25), Math.abs(f.Vud - k.Vud) < 1e-6 ? <b>{n2(f.Vud)}</b> : n2(f.Vud),
                         f.phiVn === undefined ? "—" : n2(f.phiVn), f.dc === undefined ? "—" : f.dc.toFixed(3)])} />
-            {a && <>
-              <Ec f={`b_w = ${n1(a.bw)}\\ \\text{cm} \\qquad d = ${n1(a.d)}\\ \\text{cm} \\qquad A_v = ${n2(a.Av)}\\ \\text{cm}^2 \\qquad s = ${n1(k.s)}\\ \\text{cm}`} />
-              <Ec f={`V_c = ${n2(a.Vc)}\\ \\text{tonf} \\qquad V_s = ${n2(a.Vs)}\\ \\text{tonf} \\qquad V_{s,máx} = ${n2(a.Vs_max)}\\ \\text{tonf}`} />
-            </>}
-            <Ec f={`V_{ud} = ${n2(k.Vud)}\\ \\text{tonf} \\;${k.dc <= 1 ? "\\le" : ">"}\\; \\phi V_n = ${n2(k.phiVn)}\\ \\text{tonf} \\qquad (D/C)_{máx} = ${n2(k.dc)}`} />
+            <ResistenciaCorte k={k} titulo={tituloAportes(k, T)} />
           </div>
         );
       })}
 
       <H2>6. Confinamiento y refuerzo transversal</H2>
-      <Ec f={`L_o = \\max\\left(\\frac{h_n}{6},\\ \\max(b, h),\\ 50\\ \\text{cm}\\right) = ${c.Lo.toFixed(0)}\\ \\text{cm} \\qquad S_o = ${c.So.toFixed(1)}\\ \\text{cm} \\qquad S = ${c.S.toFixed(1)}\\ \\text{cm}`} ref_={`E.060 ${c.articulo}`} />
-      {/* Cada término de So y S con su cláusula; en negrita el que rige */}
-      <TablaMem titulo={T("Separación de los estribos (cm)")} cab={["Separación", "E.060", "Criterio", "Valor"]} centro={[0, 1]}
-                filas={([["S_o", c.articulo_So, c.terminos_So], ["S", c.articulo_S, c.terminos_S]] as const).flatMap(([sim, art, t]) => {
-                  const menor = Math.min(...Object.values(t));
-                  return Object.entries(t).map(([k, v], i) => [i ? "" : <TexT f={sim} />, i ? "" : art, terminoSeparacion(k), Math.abs(v - menor) < 1e-6 ? <b>{n1(v)}</b> : n1(v)]);
-                })} />
-      {critico && c.sistema_So && <P>Se calcularon en cada dirección con su sistema y rige la menor: <TexT f="S_o" /> del sistema {minInicial(sinClausula(sistema(c.sistema_So)))} y <TexT f="S" /> del sistema {minInicial(sinClausula(sistema(c.sistema_S ?? "")))}.</P>}
-      {/* Ash de 21.6.4.1(b): solo pórticos y dual II (21.6); en muros y dual I (21.4.5) no se exige */}
-      {r.ash.some((a) => a.exigido) && <>
-        <Ec f={"A_{sh} \\ge 0.3\\,\\frac{s\\,b_c\\,f'_c}{f_{yt}}\\left(\\frac{A_g}{A_{ch}} - 1\\right) \\qquad A_{sh} \\ge 0.09\\,\\frac{s\\,b_c\\,f'_c}{f_{yt}}"} ref_="E.060 21.6.4.1" />
-        {r.ash.some((a) => a.exigido && a.exento_21_3) && <P>El núcleo confinado resiste por sí solo todas las combinaciones, incluido el sismo: no rige la ecuación (21-3), solo la (21-4) (21.6.4.1 d).</P>}
-        <TablaMem titulo={T("Refuerzo de confinamiento (cm, cm²)")} cab={["Dirección", "s", <Sub b="b" s="c" />, <Sub b="A" s="sh1" />, <Sub b="A" s="sh2" />, <Sub b="A" s="sh" />, "Estado"]}
-                  filas={r.ash.filter((a) => a.exigido).map((a) => [a.rol && a.rol !== "Sección" ? `${a.direccion} · ${a.rol.toLowerCase()}` : a.direccion, n1(a.s), n1(a.bc), a.exento_21_3 ? "—" : n2(a.Ash1), n2(a.Ash2), n2(a.Ash), <Estado key="e" ok={a.estado === "Cumple"} />])} />
-      </>}
-      {r.nudo.length > 0 && <TablaMem titulo={T("Refuerzo transversal en el nudo (cm, cm²)")}
-                cab={["Dirección", "E.060", "s", "b", <>{subA(aNudo)} mín</>, subA(aNudo), "Estado"]}
-                filas={r.nudo.map((q) => [q.direccion, q.articulo ?? "11.11.2", n1(q.s), n1(q.b), n2(q.Av_min), n2(q.Av), <Estado key="e" ok={q.estado === "Cumple"} />])} />}
-      {r.empalme && (r.empalme.T != null
-        ? <P>Empalme por traslape {r.empalme.diametro} en la mitad central{r.empalme.confinado && <>, con estribos a <TexT f="S_o" /></>}: <TexT f={`L_s = ${n1(r.empalme.Ls)}\\ \\text{cm}`} /> ({r.empalme.cabe ? "cabe" : "no cabe"}).</P>
-        : <P>Empalme mecánico {r.empalme.diametro} en la mitad central.</P>)}
+      {confinamientoMemoria(r, T)}
       <FigSeccion r={r} n={++fig} />
       <FigElevacion r={r} n={++fig} />
 
       <H2>7. Resumen de verificaciones</H2>
-      <TablaMem cab={["Verificación", "D/C", "Estado"]} filas={r.verificaciones.map((v) => [v.nombre, v.ratio === null ? "—" : v.ratio > 99 ? "> 99" : n2(v.ratio), <Estado ok={v.cumple} />])} />
-      <P>Resultado: la columna <b>{r.cumple ? "cumple" : r.estado_global === "falta_transversal" ? `no cumple: falta refuerzo transversal (${r.falta_transversal?.join(", ")})` : "no cumple"}</b>.</P>
+      {resumenMemoria(r)}
     </>
   );
 }

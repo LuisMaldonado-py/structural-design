@@ -13,7 +13,11 @@ Cortes exactos del diagrama de momentos: punto teórico más máx(d, 12·db) (E.
 sección crítica (12.10.4). Al menos 1/3 del acero negativo del apoyo pasa el punto de inflexión máx(d, 12·db, ln/16)
 (12.12.3): el bastón superior más largo o, en la maciza, la malla corrida si llega a ese tercio y, si no, el bastón
 que lo completa.
-Redondeo a 5 cm: los largos superiores hacia arriba y el inicio de los bastones inferiores hacia abajo.
+Cortes por coeficientes (ConfiguracionLosas.criterio_corte): superior a ln/3 de la cara en un apoyo con continuidad y a
+ln/5 en el extremo, el segundo bastón 0.40 m más corto; inferior desde ln/5 − máx(d, 12·db) de un apoyo con continuidad
+y ln/7 − máx(d, 12·db) del extremo; nunca menos de ld; a múltiplos de 10 cm. Con ``cortes_diagrama``, donde el diagrama
+con que se diseña (la envolvente, si hay alternancia de la carga viva) pide más, el corte se alarga hasta el exacto.
+Redondeo a 5 cm (10 con coeficientes): los largos superiores hacia arriba y el inicio de los bastones inferiores hacia abajo.
 El ensanche se mide en ladrillos enteros (30 cm).
 """
 from __future__ import annotations
@@ -31,6 +35,9 @@ from .diseno import Material, SeccionDiseno, phi_mn
 Barras = List[Tuple[int, str]]
 PASO = 0.05                     # m, múltiplo de los largos de corte (ConfiguracionLosas.paso_corte; fijar_paso)
 HOLGURA_AS = 0.02            # un armado 2 % por debajo del requerido se acepta (Ø3/8"@.20 en maciza de 20 cm)
+COEF_SUPERIOR = (3.0, 5.0)   # cortes por coeficientes: ln/3 en un apoyo con continuidad, ln/5 en el extremo
+COEF_INFERIOR = (5.0, 7.0)   # ln/5 y ln/7, menos máx(d, 12·db)
+RECORTE_SEGUNDO = 0.40       # m, el segundo bastón superior respecto al primero (cortes por coeficientes)
 ENTRADA_APOYO = 0.15         # m, lo que entra el acero inferior en un apoyo (E.060 12.11.1)
 S_MAX_MACIZA = 0.40          # m (9.8.1: 3h y 40 cm)
 S_MIN = 0.10
@@ -160,16 +167,20 @@ def cruce(x: np.ndarray, y: np.ndarray, valor: float) -> Optional[float]:
 
 
 def largo_superior(dist: np.ndarray, M: np.ndarray, grupos: List[Tuple[float, str]], sec: SeccionDiseno, mat: Material,
-                   ln: float, volado: bool = False, as_corrido: float = 0.0) -> List[float]:
+                   ln: float, volado: bool = False, as_corrido: float = 0.0, coef: Optional[float] = None,
+                   segun_diagrama: bool = True) -> List[float]:
     """Largo desde la cara del apoyo (m) de cada grupo de bastones superiores, del más largo al más corto.
 
     ``dist``: distancia desde la cara hacia el tramo; ``M``: momento último en esas secciones (negativo junto al apoyo);
     ``grupos``: [(área en cm², diámetro)] en el orden en que se cortan (el primero es el más largo);
-    ``as_corrido``: acero superior que sigue de largo (malla de la maciza)."""
+    ``as_corrido``: acero superior que sigue de largo (malla de la maciza); ``coef``: cortes por coeficientes, ln/coef;
+    ``segun_diagrama``: con coeficientes, alargados donde el diagrama pide más."""
     d = sec.d / 100
     lds = [max(ld_recto(q, mat.fc, mat.fy), 0.30) for _, q in grupos]
     if volado:                        # el acero negativo cubre todo el volado
         return [arriba(ln)] * len(grupos)
+    if coef and not segun_diagrama:
+        return [min(arriba(max(ln / coef - RECORTE_SEGUNDO * k, lds[k])), arriba(ln)) for k in range(len(grupos))]
     # 12.12.3: 1/3 del acero negativo total pasa la inflexión máx(d, 12·db, ln/16). Sin malla corrida, el primer grupo;
     # con malla corrida que no llega a ese tercio, el grupo que lo completa
     total = as_corrido + sum(a for a, _ in grupos)
@@ -194,14 +205,19 @@ def largo_superior(dist: np.ndarray, M: np.ndarray, grupos: List[Tuple[float, st
         x = x_teo + (max(ext, ln / 16) if k == tercio and as_corrido <= 0 else ext)
         if k == tercio and as_corrido > 0:
             x = max(x, (x_inf if x_inf is not None else ln) + max(ext, ln / 16))
+        if coef:
+            x = max(x, ln / coef - RECORTE_SEGUNDO * k)
         out.append(min(arriba(max(x, lds[k])), arriba(ln)))
     return out
 
 
 def tramo_inferior(s: np.ndarray, M: np.ndarray, a: float, b: float, cap_corrido: float, barra: str, sec: SeccionDiseno,
-                   mat: Material) -> Tuple[float, float]:
+                   mat: Material, coefs: Tuple[Optional[float], Optional[float]] = (None, None),
+                   segun_diagrama: bool = True) -> Tuple[float, float]:
     """Inicio y fin (m, a lo largo de la franja) del bastón inferior del tramo entre las caras ``a`` y ``b``. Si el
-    diagrama no pasa de lo que da el corrido (bastón fijado a mano), los puntos teóricos son la sección del máximo."""
+    diagrama no pasa de lo que da el corrido (bastón fijado a mano), los puntos teóricos son la sección del máximo.
+    ``coefs`` (izquierda, derecha): cortes por coeficientes, a ln/coef de cada cara; ``segun_diagrama``: alargados donde
+    el diagrama pide más."""
     d = sec.d / 100
     ext = max(d, 12 * db(barra))
     ld = ld_recto(barra, mat.fc, mat.fy)
@@ -213,6 +229,12 @@ def tramo_inferior(s: np.ndarray, M: np.ndarray, a: float, b: float, cap_corrido
         k0, k1 = int(sobre[0]), int(sobre[-1])
         x_izq = s[k0] if k0 == 0 else s[k0 - 1] + (cap_corrido - M[k0 - 1]) / (M[k0] - M[k0 - 1]) * (s[k0] - s[k0 - 1])
         x_der = s[k1] if k1 == len(s) - 1 else s[k1] + (M[k1] - cap_corrido) / (M[k1] - M[k1 + 1]) * (s[k1 + 1] - s[k1])
+    if coefs[0]:
+        x_coef = a + (b - a) / coefs[0]
+        x_izq = min(x_izq, x_coef) if segun_diagrama else x_coef
+    if coefs[1]:
+        x_coef = b - (b - a) / coefs[1]
+        x_der = max(x_der, x_coef) if segun_diagrama else x_coef
     x0 = a + abajo(max(0.0, min(x_izq - ext, x_max - ld) - a))
     x1 = b - abajo(max(0.0, b - max(x_der + ext, x_max + ld)))
     return round(x0, 3), round(x1, 3)

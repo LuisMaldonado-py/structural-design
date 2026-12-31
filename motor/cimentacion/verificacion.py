@@ -9,7 +9,7 @@ Servicio (por combinación):
 - d de cada dirección: la malla con mayor momento abajo, d = h − r − db/2, y la otra encima, d = h − r − db₁ − db/2
   (como la hoja ZAPATAS_E060); el punzonamiento usa el d promedio.
 - Punzonamiento a d/2 de la cara (11.12.1.2; placas en L o T con su envolvente convexa): vc = mín{0.53(1 + 2/β), 0.27(αs·d/bo + 2), 1.06}·√f'c (11.12.2.1),
-  con «Criterios ACI» × λs = √(2/(1 + 0.004·d)) ≤ 1 (ACI 318-19 22.6.5.2, d en mm);
+  sin factor de tamaño λs: la E.060 no lo tiene y el ACI 318-19 (13.2.6.2) lo toma igual a 1 en zapatas, como SAFE;
   αs = 40/30/20 según los lados de la sección crítica dentro de la zapata; con transferencia de momento
   vu = Vu/(bo·d) + γv·Mu·c/J, γv = 1 − 1/(1 + 2/3·√(b1/b2)) (11.12.6), con Vu y Mu (en el
   centroide de la sección crítica) del cuerpo libre dentro del perímetro: los de la columna más las cargas de otros elementos dentro de él, menos la reacción neta del suelo. En placas el término β lleva vc al valor de
@@ -28,12 +28,12 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple, Union
 
 import numpy as np
 
 from .armado import CUANTIA_CARA_TRACCION, as_flexion, as_minimo, db_cm, ld_gancho, ld_recto, parrilla
-from .malla import RegionFEM, ZapataFEM
+from .malla import RegionFEM, ZapataFEM, _area_en_caja, _en_poligono
 
 PHI_V = 0.85
 PHI_APLASTAMIENTO = 0.70            # E.060 9.3.2.4
@@ -45,6 +45,7 @@ def factor_qadm_sismo(cfg: Any) -> float:
     return FACTOR_SISMO_QADM if getattr(cfg, "incremento_sismo", True) else 1.0
 DB_REF = 0.019                      # m, Ø3/4" para estimar d antes de elegir la parrilla
 Caja = Tuple[float, float, float, float]
+Zona = Union[Caja, List[Tuple[float, float]]]
 
 
 @dataclass
@@ -55,7 +56,6 @@ class ParamsDiseno:
     diametros: Sequence[str] = ('5/8"', '3/4"', '1"')
     paso_s: float = 0.025
     contacto_min_sismo: float = 0.80
-    criterios_aci: bool = False      # λs del ACI 318-19 (22.6.5.2) en el punzonamiento
 
 
 def peralte_efectivo(h: float, p: ParamsDiseno) -> float:
@@ -69,12 +69,12 @@ def diametro_m(d: str) -> float:
 
 
 class Cortes(Protocol):
-    """``neto_en`` y ``momento_en``: la fuerza vertical neta dentro de una caja (reacción del suelo, pesos, relleno, s/c
+    """``neto_en`` y ``momento_en``: la fuerza vertical neta dentro de una zona, caja o polígono convexo (reacción del suelo, pesos, relleno, s/c
     y las cargas de las demás columnas y placas) sin la del elemento ``rid`` que se verifica, que entra con su
     resultante (``fuerza_region``)."""
     def corte(self, eje: str, valor: float, rango: Tuple[float, float], lado: int) -> Tuple[float, float]: ...
-    def neto_en(self, caja: Caja, rid: str) -> float: ...
-    def momento_en(self, caja: Caja, xc: float, yc: float, rid: str) -> Tuple[float, float]: ...
+    def neto_en(self, zona: Zona, rid: str) -> float: ...
+    def momento_en(self, zona: Zona, xc: float, yc: float, rid: str) -> Tuple[float, float]: ...
     def fuerza_region(self, rid: str) -> List[float]: ...
 
 
@@ -97,6 +97,7 @@ class CortesFEM:
         self._externa = sol.externa[self.sel]           # reacción del suelo y todas las cargas
         self._pos = {int(k): i for i, k in enumerate(self.sel)}
         self._netas: Dict[str, np.ndarray] = {}
+        self._pesos: Dict[str, np.ndarray] = {}
 
     def _neta(self, rid: str) -> np.ndarray:
         """Fuerza vertical externa por nodo sin la carga del elemento ``rid`` (va en ``fuerza_region``)."""
@@ -120,12 +121,18 @@ class CortesFEM:
         t = (valor - a) / (b - a)
         return Ma + (Mb - Ma) * t, Va + (Vb - Va) * t
 
-    def neto_en(self, caja: Caja, rid: str) -> float:
-        return float((_peso_area(self.xy, caja, self.lx, self.ly) * self._neta(rid)).sum())
+    def _peso(self, zona: Zona) -> np.ndarray:
+        clave = repr(zona)
+        if clave not in self._pesos:
+            self._pesos[clave] = _peso_area(self.xy, zona, self.lx, self.ly) if isinstance(zona, tuple) else _peso_poligono(self.xy, zona, self.lx, self.ly)
+        return self._pesos[clave]
 
-    def momento_en(self, caja: Caja, xc: float, yc: float, rid: str) -> Tuple[float, float]:
-        """(Σ N·(x − xc), Σ N·(y − yc)) de la fuerza neta N dentro de la caja, con los pesos de ``neto_en``."""
-        n = _peso_area(self.xy, caja, self.lx, self.ly) * self._neta(rid)
+    def neto_en(self, zona: Zona, rid: str) -> float:
+        return float((self._peso(zona) * self._neta(rid)).sum())
+
+    def momento_en(self, zona: Zona, xc: float, yc: float, rid: str) -> Tuple[float, float]:
+        """(Σ N·(x − xc), Σ N·(y − yc)) de la fuerza neta N dentro de la zona, con los pesos de ``neto_en``."""
+        n = self._peso(zona) * self._neta(rid)
         return float((n * (self.xy[:, 0] - xc)).sum()), float((n * (self.xy[:, 1] - yc)).sum())
 
     def fuerza_region(self, rid: str) -> List[float]:
@@ -167,24 +174,49 @@ class CortesRigido:
             F, Fs, M = ac[bisect_left(lin, valor)]
         return lado * (Fs - F * valor + M), -F
 
-    def _en(self, caja: Caja, rid: str) -> Tuple[np.ndarray, np.ndarray]:
-        """Celdas dentro de la caja con su fuerza, más las cargas de las demás columnas y placas dentro de ella."""
+    def _en(self, zona: Zona, rid: str) -> Tuple[np.ndarray, np.ndarray]:
+        """Celdas dentro de la zona con su fuerza, más las cargas de las demás columnas y placas dentro de ella."""
         x, y = self.xy[:, 0], self.xy[:, 1]
-        m = (x > caja[0]) & (x < caja[2]) & (y > caja[1]) & (y < caja[3])
-        otras = [(cx, cy, v[2]) for i, (cx, cy, v) in zip(self.ids, self.reg)
-                 if i != rid and caja[0] < cx < caja[2] and caja[1] < cy < caja[3]]
+        if isinstance(zona, tuple):
+            m = (x > zona[0]) & (x < zona[2]) & (y > zona[1]) & (y < zona[3])
+            en = lambda cx, cy: zona[0] < cx < zona[2] and zona[1] < cy < zona[3]  # noqa: E731
+        else:
+            m = np.ones(len(x), dtype=bool)
+            for (xa, ya), (xb, yb) in zip(zona, zona[1:] + zona[:1]):
+                m &= (xb - xa) * (y - ya) - (yb - ya) * (x - xa) > 0
+            en = lambda cx, cy: _en_poligono(cx, cy, zona, 0.0)  # noqa: E731
+        otras = [(cx, cy, v[2]) for i, (cx, cy, v) in zip(self.ids, self.reg) if i != rid and en(cx, cy)]
         xy = np.concatenate([self.xy[m], np.array([(cx, cy) for cx, cy, _ in otras]).reshape(-1, 2)])
         return xy, np.concatenate([self.F[m], np.array([f for _, _, f in otras], dtype=float)])
 
-    def neto_en(self, caja: Caja, rid: str) -> float:
-        return float(self._en(caja, rid)[1].sum())
+    def neto_en(self, zona: Zona, rid: str) -> float:
+        return float(self._en(zona, rid)[1].sum())
 
-    def momento_en(self, caja: Caja, xc: float, yc: float, rid: str) -> Tuple[float, float]:
-        xy, F = self._en(caja, rid)
+    def momento_en(self, zona: Zona, xc: float, yc: float, rid: str) -> Tuple[float, float]:
+        xy, F = self._en(zona, rid)
         return float((F * (xy[:, 0] - xc)).sum()), float((F * (xy[:, 1] - yc)).sum())
 
     def fuerza_region(self, rid: str) -> List[float]:
         return self.fr.get(rid, [0.0] * 6)
+
+
+def _tributaria(v: np.ndarray, lineas: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Franja de cada nodo: hasta la mitad de sus líneas vecinas."""
+    medios = (lineas[1:] + lineas[:-1]) / 2
+    lo, hi = np.concatenate([[lineas[0]], medios]), np.concatenate([medios, [lineas[-1]]])
+    k = np.clip(np.searchsorted(lineas, np.round(v, 9)), 1, len(lineas) - 1)
+    k = np.where(np.abs(lineas[k - 1] - v) <= np.abs(lineas[k] - v), k - 1, k)
+    return lo[k], hi[k]
+
+
+def _peso_poligono(xy: np.ndarray, pol: Sequence[Tuple[float, float]], lx: np.ndarray, ly: np.ndarray) -> np.ndarray:
+    """``_peso_area`` para una sección crítica poligonal (columnas y placas en T o L, o giradas)."""
+    (x0, x1), (y0, y1) = _tributaria(xy[:, 0], lx), _tributaria(xy[:, 1], ly)
+    xs, ys = [p[0] for p in pol], [p[1] for p in pol]
+    out = np.zeros(len(xy))
+    for i in np.where((x1 > min(xs)) & (x0 < max(xs)) & (y1 > min(ys)) & (y0 < max(ys)))[0]:
+        out[i] = _area_en_caja(pol, (x0[i], y0[i], x1[i], y1[i])) / max((x1[i] - x0[i]) * (y1[i] - y0[i]), 1e-12)
+    return out
 
 
 def _peso_area(xy: np.ndarray, caja: Caja, lx: np.ndarray, ly: np.ndarray) -> np.ndarray:
@@ -194,12 +226,7 @@ def _peso_area(xy: np.ndarray, caja: Caja, lx: np.ndarray, ly: np.ndarray) -> np
     def f(v: np.ndarray, lineas: np.ndarray, a: float, b: float) -> np.ndarray:
         if len(lineas) < 2:
             return ((v > a) & (v < b)).astype(float)
-        medios = (lineas[1:] + lineas[:-1]) / 2
-        lo = np.concatenate([[lineas[0]], medios])
-        hi = np.concatenate([medios, [lineas[-1]]])
-        k = np.clip(np.searchsorted(lineas, np.round(v, 9)), 1, len(lineas) - 1)
-        k = np.where(np.abs(lineas[k - 1] - v) <= np.abs(lineas[k] - v), k - 1, k)
-        l0, l1 = lo[k], hi[k]
+        l0, l1 = _tributaria(v, lineas)
         ancho = np.maximum(l1 - l0, 1e-12)
         return np.clip((np.minimum(l1, b) - np.maximum(l0, a)) / ancho, 0.0, 1.0)
     return f(xy[:, 0], lx, caja[0], caja[2]) * f(xy[:, 1], ly, caja[1], caja[3])
@@ -255,18 +282,13 @@ def _esfuerzo_perimetro(lados: Sequence[Tuple[Tuple[float, float], Tuple[float, 
     return Vu / A + max(a * (x - xg) + b * (y - yg) for lado in lados for x, y in lado)
 
 
-def momentos_netos(reg: RegionFEM, caja: Caja, cortes: Cortes, v: Sequence[float], escala: float = 1.0) -> Tuple[float, float]:
+def momentos_netos(reg: RegionFEM, zona: Zona, cortes: Cortes, v: Sequence[float]) -> Tuple[float, float]:
     """(Mx, My) que transfiere la sección crítica, por estática del cuerpo libre dentro de ella: los de la columna en su
     nudo menos los de la fuerza neta N (reacción del suelo y cargas, también las de otros elementos) dentro del
     perímetro, con los mismos pesos que Vu: Mx + Σ N·(y − yc) y My − Σ N·(x − xc) (una fuerza vertical F en (dx, dy) es
     Mx = F·dy, My = −F·dx)."""
-    sx, sy = cortes.momento_en(caja, reg.cx, reg.cy, reg.id)
-    return v[3] + escala * sy, v[4] - escala * sx
-
-
-def factor_tamano(d: float) -> float:
-    """λs = √(2/(1 + 0.004·d)) ≤ 1, d en mm (ACI 318-19 22.5.5.1.3, usado en 22.6.5.2)."""
-    return min(1.0, math.sqrt(2 / (1 + 0.004 * d * 1000)))
+    sx, sy = cortes.momento_en(zona, reg.cx, reg.cy, reg.id)
+    return v[3] + sy, v[4] - sx
 
 
 def _envolvente(pts: Sequence[Tuple[float, float]]) -> List[Tuple[float, float]]:
@@ -329,11 +351,11 @@ def _recortar(poli: Sequence[Tuple[float, float]], caja: Caja) -> List[Tuple[flo
     return out
 
 
-def _punzonamiento_poligonal(reg: RegionFEM, zap: Caja, d: float, cortes: Cortes, fc: float,
-                             criterios_aci: bool) -> Optional[Dict[str, object]]:
-    """Placa en L o T como una columna: perímetro crítico a d/2 de su envolvente convexa (el menor que la rodea),
-    sin los tramos que salen de la zapata. Fuerza neta con la presión media del rectángulo que lo encierra; momento
-    con el centroide y J de sus lados; γv y β con los del rectángulo (ACI 318 R22.6.4 y R22.6.5)."""
+def _punzonamiento_poligonal(reg: RegionFEM, zap: Caja, d: float, cortes: Cortes, fc: float) -> Optional[Dict[str, object]]:
+    """Columna o placa en L o T, o girada: perímetro crítico a d/2 de su envolvente convexa (el menor que la rodea: el
+    contorno de SAFE, con diagonales en las esquinas entrantes), sin los tramos que salen de la zapata. Vu y Mu netos de
+    lo que cae dentro del polígono; centroide y J de sus lados; γv y β con el rectángulo que lo encierra (ACI 318 R22.6.4
+    y R22.6.5)."""
     hull = _envolvente([v for pz in reg.piezas for v in pz])
     if len(hull) < 3:
         return None
@@ -348,36 +370,41 @@ def _punzonamiento_poligonal(reg: RegionFEM, zap: Caja, d: float, cortes: Cortes
     bo = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in tramos)
     if bo <= 0:
         return None
-    area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(dentro, dentro[1:] + dentro[:1]))) / 2
     xs, ys = [v[0] for v in dentro], [v[1] for v in dentro]
     k = (min(xs), min(ys), max(xs), max(ys))
     lados = {"x0": k[0] > zap[0] + t, "x1": k[2] < zap[2] - t, "y0": k[1] > zap[1] + t, "y1": k[3] < zap[3] - t}
     n = sum(lados.values())
     per = Perimetro(k, lados, bo, 40 if n == 4 else 30 if n == 3 else 20)
     v = cortes.fuerza_region(reg.id)
-    a_caja = max((k[2] - k[0]) * (k[3] - k[1]), 1e-9)
-    Vu = -v[2] - cortes.neto_en(k, reg.id) * area / a_caja
-    Mx, My = momentos_netos(reg, k, cortes, v, area / a_caja)
+    Vu = -v[2] - cortes.neto_en(dentro, reg.id)
+    Mx, My = momentos_netos(reg, dentro, cortes, v)
     rc = reg.caja()
     a_, b_ = rc[2] - rc[0], rc[3] - rc[1]
     beta = max(a_, b_) / max(1e-6, min(a_, b_))
     raiz = math.sqrt(fc)
-    ls = factor_tamano(d) if criterios_aci else 1.0
-    vcs = [0.53 * (1 + 2 / beta) * ls * raiz, 0.27 * (per.alfa_s * d / bo + 2) * ls * raiz, 1.06 * ls * raiz]
+    vcs = [0.53 * (1 + 2 / beta) * raiz, 0.27 * (per.alfa_s * d / bo + 2) * raiz, 1.06 * raiz]
     vc = min(vcs) * 10
     vu_v = max(Vu, 0.0) / (bo * d)
     vu = _esfuerzo_perimetro(tramos, k, d, max(Vu, 0.0), Mx, My, reg.cx, reg.cy)
     return {"vu": vu / 10, "phi_vc": PHI_V * vc / 10, "dc": vu / (PHI_V * vc), "Vu": Vu, "bo": bo, "alfa_s": per.alfa_s,
-            "caja": list(k), "poligono": [[round(x, 4), round(y, 4)] for x, y in dentro], "beta": beta, "lambda_s": ls, "d": d,
+            "caja": list(k), "poligono": [[round(x, 4), round(y, 4)] for x, y in dentro], "beta": beta, "d": d,
             "vc": vcs, "vu_v": vu_v / 10, "vu_m": (vu - vu_v) / 10}
 
 
-def punzonamiento(reg: RegionFEM, zap: Caja, d: float, cortes: Cortes, fc: float,
-                  criterios_aci: bool = False) -> Optional[Dict[str, float]]:
-    """D/C de punzonamiento de una columna o placa (en L o T, como una columna con su envolvente convexa). Con
-    ``criterios_aci``, vc × λs."""
-    if reg.tipo == "placa" and len(reg.piezas) > 1:
-        return _punzonamiento_poligonal(reg, zap, d, cortes, fc, criterios_aci)  # type: ignore[return-value]
+def _recta(reg: RegionFEM) -> bool:
+    """Un solo rectángulo paralelo a los ejes: su caja es su sección."""
+    k = reg.caja()
+    return len(reg.piezas) == 1 and area_poligono(reg.piezas[0]) > 0.999 * (k[2] - k[0]) * (k[3] - k[1])
+
+
+def area_poligono(p: Sequence[Tuple[float, float]]) -> float:
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, list(p[1:]) + [p[0]]))) / 2
+
+
+def punzonamiento(reg: RegionFEM, zap: Caja, d: float, cortes: Cortes, fc: float) -> Optional[Dict[str, float]]:
+    """D/C de punzonamiento de una columna o placa (en L o T, o girada, con su envolvente convexa)."""
+    if not _recta(reg):
+        return _punzonamiento_poligonal(reg, zap, d, cortes, fc)  # type: ignore[return-value]
     rc = reg.caja()
     p = perimetro_critico(rc, zap, d)
     if p.bo <= 0:
@@ -388,8 +415,7 @@ def punzonamiento(reg: RegionFEM, zap: Caja, d: float, cortes: Cortes, fc: float
     a, b = rc[2] - rc[0], rc[3] - rc[1]
     beta = max(a, b) / max(1e-6, min(a, b))
     raiz = math.sqrt(fc)
-    ls = factor_tamano(d) if criterios_aci else 1.0
-    vcs = [0.53 * (1 + 2 / beta) * ls * raiz, 0.27 * (p.alfa_s * d / p.bo + 2) * ls * raiz, 1.06 * ls * raiz]   # kgf/cm²
+    vcs = [0.53 * (1 + 2 / beta) * raiz, 0.27 * (p.alfa_s * d / p.bo + 2) * raiz, 1.06 * raiz]             # kgf/cm²
     vc = min(vcs) * 10                                                                                   # tonf/m²
     vu_v = max(Vu, 0.0) / (p.bo * d)
     x0, y0, x1, y1 = p.caja
@@ -397,7 +423,7 @@ def punzonamiento(reg: RegionFEM, zap: Caja, d: float, cortes: Cortes, fc: float
                              ("y1", ((x0, y1), (x1, y1)))) if p.lados[n]]
     vu = _esfuerzo_perimetro(tramos, p.caja, d, max(Vu, 0.0), Mx, My, reg.cx, reg.cy)
     return {"vu": vu / 10, "phi_vc": PHI_V * vc / 10, "dc": vu / (PHI_V * vc), "Vu": Vu, "bo": p.bo, "alfa_s": p.alfa_s,
-            "caja": list(p.caja), "beta": beta, "lambda_s": ls, "d": d,
+            "caja": list(p.caja), "beta": beta, "d": d,
             "vc": vcs, "vu_v": vu_v / 10, "vu_m": (vu - vu_v) / 10}
 
 
@@ -439,9 +465,10 @@ def aplastamiento(reg: RegionFEM, zap: Caja, h: float, cortes: Dict[str, Cortes]
     if reg.tipo != "columna":
         return None
     c = reg.caja()
-    a, b = c[2] - c[0], c[3] - c[1]
     e = max(0.0, min(2 * h, c[0] - zap[0], zap[2] - c[2], c[1] - zap[1], zap[3] - c[3]))
-    A1, A2 = a * b, (a + 2 * e) * (b + 2 * e)
+    A1 = sum(area_poligono(p) for p in reg.piezas)                       # la de la sección: en una T o L, no la de su caja
+    hull = _envolvente([v for p in reg.piezas for v in p])
+    A2 = area_poligono(_desfasar(hull, e)) * A1 / area_poligono(hull)
     phi_bn = PHI_APLASTAMIENTO * 0.85 * fc * 10 * A1 * min(math.sqrt(A2 / A1), 2.0)       # tonf
     g = Gobierna()
     for nom, ct in cortes.items():
@@ -479,6 +506,23 @@ def disenar_zapata(z: ZapataFEM, regiones: Sequence[RegionFEM], cortes_ultimas: 
                     neg = Gobierna(M, 0, nom, {"x": v})
                 mmax, mmin = max(mmax, M), min(mmin, M)
             diag.append((v, mmax, mmin))
+        # Cara de un elemento cuya línea cruza a otro (columna junto a un muro largo): ahí no hay sección de ancho completo;
+        # se toma cada lado libre, con su momento por metro llevado a todo el ancho
+        for i, rc in enumerate(cajas):
+            for v in (rc[ax], rc[ax + 2]):
+                cruza = sorted((o[ot], o[ot + 2]) for j, o in enumerate(cajas) if j != i and o[ax] + 1e-6 < v < o[ax + 2] - 1e-6)
+                if not cruza or not cz[ax] + 1e-6 < v < cz[ax + 2] - 1e-6:
+                    continue
+                bordes = [cz[ot]] + [q for par in cruza for q in par] + [cz[ot + 2]]
+                for a, b in zip(bordes[::2], bordes[1::2]):
+                    if b - a < 0.10 or rc[ot + 2] <= a or rc[ot] >= b:
+                        continue
+                    for nom, ct in cortes_ultimas.items():
+                        M = ct.corte(eje, v, (a, b), +1)[0] * (cz[ot + 2] - cz[ot]) / (b - a)
+                        if M > pos.valor:
+                            pos = Gobierna(M, 0, nom, {"x": v})
+                        if M < neg.valor:
+                            neg = Gobierna(M, 0, nom, {"x": v})
         momentos[eje] = (pos, neg, diag)
     # Abajo la malla con mayor momento por metro
     inferior = "x" if momentos["x"][0].valor / ly >= momentos["y"][0].valor / lx else "y"
@@ -546,7 +590,7 @@ def disenar_zapata(z: ZapataFEM, regiones: Sequence[RegionFEM], cortes_ultimas: 
     for r in regiones:
         mejor: Optional[Dict[str, float]] = None
         for nom, ct in cortes_ultimas.items():
-            res_p = punzonamiento(r, cz, d, ct, p.fc, p.criterios_aci)
+            res_p = punzonamiento(r, cz, d, ct, p.fc)
             if res_p and (mejor is None or res_p["dc"] > mejor["dc"]):
                 mejor = {**res_p, "combo": nom}  # type: ignore[dict-item]
         if mejor:
@@ -562,7 +606,8 @@ def disenar_zapata(z: ZapataFEM, regiones: Sequence[RegionFEM], cortes_ultimas: 
         g = Gobierna()
         for rc in cajas:
             for v, lado in ((rc[ax] - de, -1), (rc[ax + 2] + de, +1)):
-                if not (cz[ax] + 1e-6 < v < cz[ax + 2] - 1e-6):
+                # La línea no puede atravesar otra huella: su corte pasa por el elemento, no por la zapata
+                if not (cz[ax] + 1e-6 < v < cz[ax + 2] - 1e-6) or any(o[ax] + 1e-6 < v < o[ax + 2] - 1e-6 for o in cajas if o is not rc):
                     continue
                 for nom, ct in cortes_ultimas.items():
                     _, V = ct.corte(eje, v, (cz[ot], cz[ot + 2]), lado)

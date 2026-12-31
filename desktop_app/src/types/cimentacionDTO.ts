@@ -26,7 +26,7 @@ export interface ConfiguracionCimentacion {
   paso_s: number;
   contacto_min_sismo: number;
   tam_malla: number;
-  /** ACI 318: 14/fy en el As mínimo de vigas de cimentación y λs en el punzonamiento, como «Criterios ACI» en vigas. */
+  /** ACI 318: 14/fy en el As mínimo de vigas de cimentación, como «Criterios ACI» en vigas. */
   criterios_aci?: boolean;
   /** 1.3·qadm con sismo (E.060 15.2.4). */
   incremento_sismo?: boolean;
@@ -47,8 +47,8 @@ export interface ComboCimentacion { nombre: string; tipo: "servicio" | "ultima";
 
 export interface PunzonamientoZapata {
   vu: number; phi_vc: number; dc: number; Vu: number; bo: number; alfa_s: number; caja: number[]; combo: string;
-  /** β de la columna, λs (1 sin «Criterios ACI»), d promedio (m), vc1..vc3 (kgf/cm², con λs) y vu por Vu y por γv·Mu. */
-  beta?: number; lambda_s?: number; d?: number; vc?: [number, number, number]; vu_v?: number; vu_m?: number;
+  /** β de la columna, d promedio (m), vc1..vc3 (kgf/cm²) y vu por Vu y por γv·Mu. */
+  beta?: number; d?: number; vc?: [number, number, number]; vu_v?: number; vu_m?: number;
   /** Placa en L o T: perímetro crítico (m, globales) a d/2 de su envolvente convexa, recortado a la zapata. */
   poligono?: number[][];
 }

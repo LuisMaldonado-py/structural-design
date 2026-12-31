@@ -8,6 +8,8 @@ import { COLOR_SECCION, colorPieza } from "../../lib/coloresSeccion";
 import { FONDO_AUTOCAD, setVistaAutocadFiel, tintaAutocad, useVistaAutocadFiel } from "../../lib/estiloAutocad";
 import { nombreSeccion, planoColumna } from "../../lib/planoColumna";
 import { BotonVistaAutocad, VistaPlanoMuro } from "./VistaPlanoMuro";
+import { BarraMenus } from "../ui/MenuDesplegable";
+import { menuArchivoColumna } from "./menuArchivoColumna";
 import { COTA_FILA, COTA_SEP, Cota } from "./cotasSeccion";
 import { separacionesExternas, textoSeparacion } from "../../lib/separacionesSeccion";
 import type { CapaSeccion } from "../../store/useColumnStore";
@@ -71,7 +73,7 @@ function distanciaContorno(pol: P2[], x: number, y: number): number {
 export interface Separacion { a: BarraSeccion; b: BarraSeccion; libre: number; requerido: number }
 
 /** Separación libre entre barras vecinas de cada cara, con el mínimo de E.060 7.6.3 (como columnas/verificaciones.py). */
-export function separaciones(s: ResultadoColumna["seccion"]): Separacion[] {
+export function separaciones(s: Pick<ResultadoColumna["seccion"], "circular" | "barras" | "contorno" | "rc">): Separacion[] {
   const par = (a: BarraSeccion, b: BarraSeccion): Separacion => ({
     a, b, libre: Math.hypot(a.x - b.x, a.y - b.y) - a.db / 2 - b.db / 2, requerido: Math.max(1.5 * Math.max(a.db, b.db), 4, 1.33 * TMA),
   });
@@ -425,7 +427,8 @@ export function SeccionEditor({ r }: { r: ResultadoColumna }) {
   return (
     <div className="flex h-full w-full flex-col">
       {/* Agregar piezas transversales; lo demás se edita sobre la sección */}
-      <div className="flex shrink-0 items-center gap-x-1 overflow-hidden whitespace-nowrap border-b border-[var(--sb-border)] bg-[var(--sb-panel)] px-1.5 py-[3px] text-[10px]">
+      <div className="flex shrink-0 items-center gap-x-1 whitespace-nowrap border-b border-[var(--sb-border)] bg-[var(--sb-panel)] px-1.5 py-[3px] text-[10px]">
+        <div className="-my-[3px] -ml-1 mr-1 h-[23px]"><BarraMenus menus={[menuArchivoColumna()]} /></div>
         {esArmado && <span className="text-[var(--sb-text-dim)]">Agregar:</span>}
         {esArmado && HERRAMIENTAS.map((t) => (
           <button key={t.id} type="button" title={t.titulo} disabled={!editable || s.circular} onClick={() => cs.setHerramienta(herr === t.id ? "seleccion" : t.id)}

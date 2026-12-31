@@ -6,7 +6,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useBeamStore } from "../../store/useBeamStore";
 import { mismaPlanta, tipicosEtabs } from "../../lib/pisosEtabs";
 import { nivelLosas, nivelPatronLosas, useLosaStore, type GrupoTipicoLosa } from "../../store/useLosaStore";
-import { pesoSeccion, type ConfiguracionLosas, type SeccionLosa } from "../../types/losaDTO";
+import { pasoCorte, pesoSeccion, type ConfiguracionLosas, type SeccionLosa } from "../../types/losaDTO";
 import { leerNumero } from "../../lib/geometria";
 import { CampoNumero } from "../ui/CampoNumero";
 import { VentanaModal } from "./VentanaModal";
@@ -58,6 +58,7 @@ export function ModalConfigLosas() {
           </Campo>
           <Campo etiqueta="Vigas: inercia / torsión">{entrada(c.mod_viga, (v) => set({ mod_viga: v }))}<span>/</span>{entrada(c.mod_torsion_viga, (v) => set({ mod_torsion_viga: v }))}</Campo>
           <Campo etiqueta="Combinación de diseño">{entrada(c.f_cm, (v) => set({ f_cm: v }), 46)}<span>CM +</span>{entrada(c.f_cv, (v) => set({ f_cv: v }), 46)}<span>CV</span></Campo>
+          {casilla(c.alternancia ?? false, (v) => set({ alternancia: v }), "Alternancia de carga viva (beta)", "Envolvente de los casos con la carga viva alternada entre paños · E.060 8.9.2")}
           {casilla(c.peso_vigas, (v) => set({ peso_vigas: v }), "Peso propio de las vigas en CM")}
           {casilla(c.extremos_apoyados ?? true, (v) => set({ extremos_apoyados: v }), "Extremos de aligerado sin continuidad simplemente apoyados", "Liberación de borde")}
         </fieldset>
@@ -74,13 +75,20 @@ export function ModalConfigLosas() {
             </select>
             <span>igual desde</span>{entrada(c.luz_malla_igual, (v) => set({ luz_malla_igual: Math.max(0, v) }), 40)}<span>m</span>
           </Campo>
-          <Campo etiqueta="Corte de barras">
+          <Campo etiqueta="Corte de barras" ayuda="Coeficientes: superior ln/3 (extremo ln/5); inferior ln/5 (extremo ln/7) menos máx(d, 12db); a múltiplos de 10 cm">
+            <select className="sb-input" value={c.criterio_corte === "coeficientes" ? "coeficientes" : "exacto"} onChange={(e) => set({ criterio_corte: e.target.value as ConfiguracionLosas["criterio_corte"] })}>
+              <option value="exacto">exacto, del diagrama</option>
+              <option value="coeficientes">coeficientes ln/3, ln/5, ln/7</option>
+            </select>
             <span>múltiplo de</span>
-            <select className="sb-input" value={c.paso_corte ?? 0.05} onChange={(e) => set({ paso_corte: Number(e.target.value) })}>
+            <select className="sb-input" disabled={c.criterio_corte === "coeficientes"} value={pasoCorte(c)} onChange={(e) => set({ paso_corte: Number(e.target.value) })}>
               <option value={0.05}>5 cm</option>
               <option value={0.1}>10 cm</option>
             </select>
           </Campo>
+          {c.criterio_corte === "coeficientes" &&
+            casilla(c.cortes_diagrama ?? false, (v) => set({ cortes_diagrama: v }), "Alargar los cortes donde el diagrama pide más",
+              c.alternancia ? "Con la envolvente de la alternancia de carga viva" : "Con el diagrama sin alternancia de carga viva")}
           <Campo etiqueta="Acero de temperatura">
             <select className="sb-input" value={c.temperatura} onChange={(e) => set({ temperatura: e.target.value })}>
               <option>{'Ø1/4"@.25'}</option><option>Ø6mm@.25</option>

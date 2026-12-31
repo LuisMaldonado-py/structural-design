@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import shapely
@@ -184,8 +184,26 @@ class SeccionMuro:
         self._fibras: Dict[float, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
     # ------------------------------------------------------------ geometría
+    def _una_vez(self, p: Panel, clave: tuple, calcular: Callable[[], Any]) -> Any:
+        """Geometría de los paños: no depende del armado y se consulta cientos de veces mientras se prueban armados. Se guarda
+        hasta que cambie un paño o el contorno."""
+        firma = [(q.x1, q.y1, q.x2, q.y2, q.t) for q in self.paneles]
+        geom = getattr(self, "geom", None)
+        previo = self.__dict__.get("_geometria")
+        if previo is None or previo[0] is not geom or previo[1] != firma:
+            previo = self.__dict__["_geometria"] = (geom, firma, {})
+        k = next((i for i, q in enumerate(self.paneles) if q is p), None)
+        if k is None:                      # un paño que no es de la sección
+            return calcular()
+        if (k,) + clave not in previo[2]:
+            previo[2][(k,) + clave] = calcular()
+        return previo[2][(k,) + clave]
+
     def _extension(self, p: Panel, x: float, y: float) -> float:
         """Prolongación (cm) del extremo (x, y) de p: medio espesor del mayor paño que llega ahí."""
+        return self._una_vez(p, ("extension", x, y), lambda: self._calc_extension(p, x, y))
+
+    def _calc_extension(self, p: Panel, x: float, y: float) -> float:
         pt = Point(x, y)
         ext = 0.0
         for q in self.paneles:
@@ -203,6 +221,9 @@ class SeccionMuro:
         todo el concreto continuo de la franja del paño (su espesor), incluidos los encuentros con los paños que llegan
         o que cruzan (ACI 318-19 18.10.4.1: Acv = espesor del alma × longitud de la sección en la dirección del corte).
         Un paño alineado en la misma recta es otro tramo: no se suma."""
+        return self._una_vez(p, ("tramo",), lambda: self._calc_tramo(p))
+
+    def _calc_tramo(self, p: Panel) -> Tuple[float, float]:
         ux, uy = p.dir
         nx, ny = -uy, ux
         L, R, h = p.largo, 1.0e4, max(p.t / 2 - 0.05, 0.1)
@@ -252,6 +273,9 @@ class SeccionMuro:
         """Profundidad (cm) del encuentro en el extremo del paño: cuánto se meten en su franja los paños no alineados que
         llegan, desde la cara extrema del concreto continuo (en una esquina, el ancho del cuadrado común, se crucen o no
         los ejes). App: profundidadEncuentro."""
+        return self._una_vez(p, ("encuentro", extremo), lambda: self._calc_encuentro(p, extremo))
+
+    def _calc_encuentro(self, p: Panel, extremo: int) -> float:
         lo, hi = self.tramo_corte(p)
         ux, uy = p.dir
         nx, ny = -uy, ux
@@ -615,9 +639,11 @@ class SeccionMuro:
                         puntos.append((p.x1 + ux * u + nx * o, p.y1 + uy * u + ny * o, op.d_malla, "malla"))
         # sin duplicados (encuentros): se queda la de mayor diámetro
         unicos: List[Tuple[float, float, str, str]] = []
+        cerca = 0.6 * min(op.s_borde, op.s_malla) * 0.5
         for pt in sorted(puntos, key=lambda q: -area_barra(q[2])):
-            if all(math.hypot(pt[0] - q[0], pt[1] - q[1]) > 0.6 * min(op.s_borde, op.s_malla) * 0.5 for q in unicos):
-                if self.geom.contains(Point(pt[0], pt[1])):
+            x, y = pt[0], pt[1]
+            if all(abs(x - q[0]) > cerca or abs(y - q[1]) > cerca or math.hypot(x - q[0], y - q[1]) > cerca for q in unicos):
+                if self.geom.contains(Point(x, y)):
                     unicos.append(pt)
         unicos.sort(key=lambda q: (round(q[0], 1), round(q[1], 1)))
         self.barras = [Barra(i + 1, x, y, d, z) for i, (x, y, d, z) in enumerate(unicos)]

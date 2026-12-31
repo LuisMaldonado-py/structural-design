@@ -6,7 +6,7 @@ import { useRef, type ReactNode } from "react";
 import { fmt2, formatoCota } from "../../lib/geometria";
 import { useBeamStore } from "../../store/useBeamStore";
 import { nivelLosas, useLosaStore } from "../../store/useLosaStore";
-import { type FlexionSeccion, type ResultadoFranja, type ResultadoLosas, type TramoFranja } from "../../types/losaDTO";
+import { pasoCorte, type FlexionSeccion, type ResultadoFranja, type ResultadoLosas, type TramoFranja } from "../../types/losaDTO";
 import { NOMBRE_TRAMO, n2, useFranjaActiva } from "../views/FranjaView";
 import { altoArmado, GraficoArmado, GraficoCortantes, GraficoMomentos, PALETA_LOSA_MEMORIA as PL } from "../views/graficosLosa";
 import { Ec, Encabezado, Estado, Fig, H2, P, Pie, TablaMem, TablaParametros, TexT } from "./piezasMemoria";
@@ -65,6 +65,7 @@ function MemoriaFranja({ f, r, nivel }: { f: ResultadoFranja; r: ResultadoLosas;
   const conEnsanche = al && extremos.some((e) => e.q.ensanche !== "sin");
   const filaCorte = (concepto: ReactNode, u: string, g: (q: (typeof extremos)[number]["q"]) => ReactNode): ReactNode[] => [concepto, u, ...extremos.map((e) => g(e.q))];
   const sost = `CM+${+c.cv_sostenida.toFixed(2)}CV`;          // carga sostenida, p. ej. CM+0.3CV
+  const porCoef = c.criterio_corte === "coeficientes", alargados = !!c.cortes_diagrama, multiplo = `largos a múltiplos de ${Math.round(pasoCorte(c) * 100)} cm`;
   // Acero de temperatura: una fila por cada sección aligerada que cruza la franja (cada una con su hf)
   const propias = r.temperatura?.secciones.filter((q) => f.tramos.some((t) => t.seccion === q.seccion));
   const temp = r.temperatura ? (propias?.length ? propias : r.temperatura.secciones) : null;
@@ -84,11 +85,11 @@ function MemoriaFranja({ f, r, nivel }: { f: ResultadoFranja; r: ResultadoLosas;
 
       <H2>2. Análisis</H2>
       {/* El párrafo dice el método; las rigideces agrietadas, como fórmula */}
-      <P>Piso analizado por elementos finitos: losas como placas delgadas con su sección real y malla de {fmt2(c.tam_malla)} m ({r.elementos} elementos), vigas{r.chatas?.length ? " y vigas chatas" : ""} como barras, columnas y muros como apoyos, con las rigideces agrietadas.{c.extremos_apoyados !== false ? " Extremos de viguetas sin losa que continúe, simplemente apoyados (momento liberado en el borde)." : ""} Momentos y cortantes de la franja de {fmt2(f.ancho)} m, a la cara de los apoyos, sin alternancia de carga viva.</P>
+      <P>Piso analizado por elementos finitos: losas como placas delgadas con su sección real y malla de {fmt2(c.tam_malla)} m ({r.elementos} elementos), vigas{r.chatas?.length ? " y vigas chatas" : ""} como barras, columnas y muros como apoyos, con las rigideces agrietadas.{c.extremos_apoyados !== false ? " Extremos de viguetas sin losa que continúe, simplemente apoyados (momento liberado en el borde)." : ""} Momentos y cortantes de la franja de {fmt2(f.ancho)} m, a la cara de los apoyos, {r.alternancia ? `envolvente de ${r.alternancia.casos.length} casos con la carga viva alternada entre paños (E.060 8.9.2); deflexiones, con el caso más desfavorable de cada tramo` : "sin alternancia de carga viva"}.</P>
       <Ec f={`\\text{Losa: } m_{11} = ${c.mod_losa}${al ? `,\\ m_{22} = m_{12} = ${c.mod_transversal}` : ""} \\qquad \\text{Vigas: } I = ${c.mod_viga}\\,I_g,\\ J = ${c.mod_torsion_viga}\\,J_g`} ref_="Rigideces agrietadas" />
       <figure className="my-3">
         <Fig w={600} h={240}><GraficoMomentos f={f} w={600} h={240} p={PL} /></Fig>
-        <Pie n={++fig}>Momentos de la franja (tonf·m {unidad}).</Pie>
+        <Pie n={++fig}>{r.alternancia ? "Envolvente de momentos" : "Momentos"} de la franja (tonf·m {unidad}).</Pie>
       </figure>
 
       <H2>3. Flexión</H2>
@@ -128,7 +129,7 @@ function MemoriaFranja({ f, r, nivel }: { f: ResultadoFranja; r: ResultadoLosas;
                 ]} />
       <figure className="my-3">
         <Fig w={600} h={210}><GraficoCortantes f={f} w={600} h={210} p={PL} /></Fig>
-        <Pie n={++fig}>Cortantes de la franja (tonf {unidad}).</Pie>
+        <Pie n={++fig}>{r.alternancia ? "Envolvente de cortantes" : "Cortantes"} de la franja (tonf {unidad}).</Pie>
       </figure>
 
       <H2>5. Deflexiones</H2>
@@ -172,8 +173,12 @@ function MemoriaFranja({ f, r, nivel }: { f: ResultadoFranja; r: ResultadoLosas;
       </>}
 
       <H2>{al && temp ? 7 : 6}. Armado</H2>
-      <Ec f={"x_{\\text{corte}} = x_{\\text{teórico}} + \\max(d,\\ 12\\,d_b) \\;\\ge\\; x_{\\text{crítica}} + l_d"} ref_="E.060 12.10" />
-      <Ec f={"x_{\\text{corte}} \\ge x_{\\text{inflexión}} + \\max\\left(d,\\ 12\\,d_b,\\ \\frac{\\ell_n}{16}\\right)"} ref_={`E.060 12.12.3, el bastón superior más largo · largos a múltiplos de ${Math.round((c.paso_corte ?? 0.05) * 100)} cm`} />
+      {porCoef && <Ec f={`x_{sup} ${alargados ? "\\ge" : "="} \\frac{\\ell_n}{3}\\ \\left(\\text{extremo: }\\frac{\\ell_n}{5}\\right) \\qquad x_{inf} ${alargados ? "\\le" : "="} \\frac{\\ell_n}{5}\\ \\left(\\text{extremo: }\\frac{\\ell_n}{7}\\right) - \\max(d,\\ 12\\,d_b)`}
+                      ref_={`Desde la cara del apoyo, no menos de ld · segundo bastón superior, 0.40 m menos · ${multiplo}`} />}
+      {(!porCoef || alargados) && <>
+        <Ec f={"x_{\\text{corte}} = x_{\\text{teórico}} + \\max(d,\\ 12\\,d_b) \\;\\ge\\; x_{\\text{crítica}} + l_d"} ref_={porCoef ? "E.060 12.10, donde el diagrama pide más" : "E.060 12.10"} />
+        <Ec f={"x_{\\text{corte}} \\ge x_{\\text{inflexión}} + \\max\\left(d,\\ 12\\,d_b,\\ \\frac{\\ell_n}{16}\\right)"} ref_={`E.060 12.12.3, el bastón superior más largo${porCoef ? "" : ` · ${multiplo}`}`} />
+      </>}
       {f.barras.some((b) => b.fijo || b.largo_fijo) && <P>El acero en negrita se fijó a mano.</P>}
       <figure className="my-3">
         <Fig w={600} h={altoArmado(f, PL)}><GraficoArmado f={f} w={600} p={PL} temperatura={r.temperatura?.texto} /></Fig>

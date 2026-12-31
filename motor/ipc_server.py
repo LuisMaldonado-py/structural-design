@@ -5,11 +5,12 @@ Servidor IPC por stdin/stdout (JSON por línea) para el frontend Electron de STR
 Petición:   {"id": 1, "method": "disenar_viga", "params": {...}}
 Respuesta:  {"id": 1, "result": {...}}  |  {"id": 1, "error": {"mensaje": "...", "tipo": "..."}}
 
-Métodos: ping, config_default, cargar_modelo, disenar_viga, disenar_grupo, disenar_todo, enviar_autocad,
+Métodos: ping, config_default, cargar_modelo, disenar_viga, disenar_grupo, disenar_varias, disenar_todo, enviar_autocad,
 etabs_detectar, etabs_casos, autocad_estilos, config_columnas_default, disenar_columna, disenar_columnas,
 enviar_autocad_columnas, exportar_dxf, exportar_dxf_columnas, columnas_sin_diseno, muros_lista, muro_seccion, disenar_muro, muro_curva_mc,
 muro_enviar_sap, muro_cargas_etabs, enviar_autocad_muros, exportar_dxf_muros,
-muro_seccion_libre, muro_proponer, muro_geometria, proponer_transversal_columna, cimentacion_config_default, cimentacion_proponer,
+muro_seccion_libre, muro_proponer, muro_geometria, proponer_transversal_columna, columna_libre_analizar, columna_libre_unir,
+columna_libre_enviar_sap, cimentacion_config_default, cimentacion_proponer,
 cimentacion_verificar, cimentacion_optimizar, cimentacion_cargas_base, cimentacion_importar_etabs,
 restaurar_modelo_cimentacion, losas_config_default, losas_iniciales, losas_verificar,
 enviar_autocad_losas, exportar_dxf_losas, albanileria_config_default, albanileria_disenar, enviar_autocad_albanileria,
@@ -26,9 +27,11 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import importlib
 import json
 import os
 import sys
+import threading
 import traceback
 from typing import Any, Callable, Dict, List, Optional
 
@@ -38,7 +41,7 @@ from .etabs.fuentes import RUTA_ULTIMO_MODELO, FuenteEtabs, obtener_fuente
 from .columnas_engine import armado_3d, disenar_columna, disenar_columnas, resumen_columna, seccion_columna
 from .etabs.schemas import (ConfiguracionArmado, ConfiguracionColumnas, EdificioDTO, TramoContinuoDTO,
                             VigaContinuaInputDTO, VigaEdificioDTO)
-from .viga_engine import agregar_losas, agregar_suspension, disenar_viga_continua, generar_dxf_viga, generar_plano_autocad, leer_estilos_autocad, resumen_portico, resumen_porticos
+from .viga_engine import agregar_losas, agregar_suspension, disenar_portico, disenar_viga_continua, generar_dxf_viga, generar_plano_autocad, leer_estilos_autocad, resumen_portico, resumen_porticos
 
 VERSION_IPC = "1.0.0"
 
@@ -58,11 +61,13 @@ class ServidorIPC:
             "restaurar_modelo": self.restaurar_modelo,
             "disenar_viga": self.disenar_viga, "disenar_grupo": self.disenar_grupo,
             "validar_modelo_auxiliar": self.validar_modelo_auxiliar,
-            "disenar_todo": self.disenar_todo, "enviar_autocad": self.enviar_autocad,
+            "disenar_varias": self.disenar_varias, "disenar_todo": self.disenar_todo, "enviar_autocad": self.enviar_autocad,
             "etabs_detectar": self.etabs_detectar, "etabs_casos": self.etabs_casos,
             "autocad_estilos": self.autocad_estilos, "config_columnas_default": self.config_columnas_default,
             "disenar_columna": self.disenar_columna, "disenar_columnas": self.disenar_columnas,
             "seccion_columna": self.seccion_columna,
+            "columna_libre_analizar": self.columna_libre_analizar, "columna_libre_unir": self.columna_libre_unir,
+            "columna_libre_enviar_sap": self.columna_libre_enviar_sap,
             "enviar_autocad_columnas": self.enviar_autocad_columnas, "exportar_dxf": self.exportar_dxf,
             "exportar_dxf_columnas": self.exportar_dxf_columnas, "columnas_sin_diseno": self.columnas_sin_diseno,
             "enviar_autocad_vigas": self.enviar_autocad_vigas, "exportar_dxf_vigas": self.exportar_dxf_vigas,
@@ -93,6 +98,9 @@ class ServidorIPC:
             # Escaleras (E.060): tramos definidos a mano, sin el modelo
             "escaleras_config_default": self.escaleras_config_default, "escaleras_disenar": self.escaleras_disenar,
             "enviar_autocad_escaleras": self.enviar_autocad_escaleras, "exportar_dxf_escaleras": self.exportar_dxf_escaleras,
+            # Detalles típicos y especificaciones: en todos los modos, sin el modelo
+            "detalles_lista": self.detalles_lista,
+            "enviar_autocad_detalle": self.enviar_autocad_detalle, "exportar_dxf_detalle": self.exportar_dxf_detalle,
         }
 
     # Utilidades
@@ -201,10 +209,18 @@ class ServidorIPC:
         payload = disenar_viga_continua(viga.viga, config=self._config_para(viga, p),
                                         incluir_detallado=bool(p.get("incluir_detallado", True)),
                                         armado_fijo=p.get("armado_fijo") or None)
-        payload["id_viga"] = viga.id_viga
-        agregar_losas(payload, self._modelo(), viga)
-        agregar_suspension(payload, self._modelo(), [viga])
-        self.cache[viga.id_viga] = payload
+        return self._completar_portico(payload, [viga])
+
+    def _completar_portico(self, payload: Dict[str, Any], vigas: List[VigaEdificioDTO]) -> Dict[str, Any]:
+        """Lo que el diseño toma del edificio (losas y vigas que se apoyan) y su lugar en la caché; ``vigas``: el pórtico o
+        su grupo típico."""
+        payload["id_viga"] = vigas[0].id_viga
+        if len(vigas) > 1:
+            payload["grupo"] = [v.id_viga for v in vigas]
+        agregar_losas(payload, self._modelo(), vigas[0])
+        agregar_suspension(payload, self._modelo(), vigas)
+        for v in vigas:
+            self.cache[v.id_viga] = payload
         return payload
 
     def disenar_grupo(self, p: Dict[str, Any]) -> Dict[str, Any]:
@@ -213,13 +229,35 @@ class ServidorIPC:
         base = vigas[0]
         dto = envolvente_grupo([v.viga for v in vigas])
         payload = disenar_viga_continua(dto, config=self._config_para(base, p), armado_fijo=p.get("armado_fijo") or None)
-        payload["id_viga"] = base.id_viga
-        payload["grupo"] = [v.id_viga for v in vigas]
-        agregar_losas(payload, self._modelo(), base)
-        agregar_suspension(payload, self._modelo(), vigas)
-        for v in vigas:
-            self.cache[v.id_viga] = payload
-        return payload
+        return self._completar_portico(payload, vigas)
+
+    def disenar_varias(self, p: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Payload completo de varios pórticos (armado 3D y memoria de todas las vigas), en paralelo. ``tareas``: {ids: el
+        pórtico o su grupo típico, armado_fijo}. El que falla devuelve {"error": causa}."""
+        from . import paralelo
+        tareas = []
+        for t in p.get("tareas") or []:
+            vigas = [self._modelo().viga(i) for i in t["ids"]]
+            try:
+                dto = envolvente_grupo([v.viga for v in vigas]) if len(vigas) > 1 else vigas[0].viga
+                tareas.append((vigas, (dto, self._config_para(vigas[0], p), t.get("armado_fijo") or None)))
+            except Exception as exc:   # noqa: BLE001
+                tareas.append((vigas, str(exc)))
+        validas = [a for _, a in tareas if not isinstance(a, str)]
+        n, hechas = paralelo.procesos_disponibles(), None
+        if n > 1 and len(validas) > 1:
+            try:
+                with paralelo.en_uso(n) as pool:
+                    hechas = list(pool.map(disenar_portico, *zip(*validas)))
+            except Exception:   # noqa: BLE001 — sin procesos (entorno restringido, proceso caído): en serie
+                paralelo.cerrar()
+                hechas = None
+        resultados = iter(hechas if hechas is not None else [disenar_portico(*a) for a in validas])
+        salida: List[Dict[str, Any]] = []
+        for vigas, a in tareas:
+            r = {"error": a} if isinstance(a, str) else next(resultados)
+            salida.append(r if "error" in r else self._completar_portico(r, vigas))
+        return salida
 
     def disenar_todo(self, p: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Diseña todos los pórticos (o solo `ids`, p. ej. los de un nivel); los de un grupo típico (`grupos`: listas de
@@ -258,6 +296,14 @@ class ServidorIPC:
     # los procesos cuesta ~1.5 s, y ya abiertos, por columnas o un diseño anterior, rinde desde pocos pórticos)
     MIN_PORTICOS_PARALELO = 40
     MIN_PORTICOS_PROCESOS_ABIERTOS = 8
+
+    def abrir_procesos(self) -> None:
+        """Abre los procesos de trabajo si el modelo es del tamaño que los usa."""
+        from . import paralelo
+        from .columnas_engine import _MIN_COLUMNAS_PARALELO
+        ed = self.edificio
+        if ed is not None and (len(ed.vigas) >= self.MIN_PORTICOS_PARALELO or len(ed.columnas) >= _MIN_COLUMNAS_PARALELO):
+            paralelo.precalentar()
 
     def _porticos_en_paralelo(self, tareas: List[tuple], total: int) -> Optional[List[Dict[str, Any]]]:
         """Filas de «Diseñar todo» repartidas en lotes entre los procesos de trabajo (los mismos de columnas). None si no
@@ -307,7 +353,7 @@ class ServidorIPC:
         """Diseño completo de una columna (con el armado y las grapas editados, si se envían)."""
         cfg = ConfiguracionColumnas.from_dict(p.get("config_columnas"))
         r = disenar_columna(self._columna(p["id"]), self._modelo(), cfg, p.get("armado") or None,
-                            p.get("adicionales"), estribos=p.get("estribos"), completo=bool(p.get("completo", True)))
+                            p.get("adicionales"), estribos=p.get("estribos"), completo=bool(p.get("completo", True)), libre=p.get("libre"))
         self.cache_col[r["id"]] = r
         return r
 
@@ -322,11 +368,26 @@ class ServidorIPC:
         cfg = ConfiguracionColumnas.from_dict(p.get("config_columnas"))
         return seccion_columna(self._columna(p["id"]), self._modelo(), cfg, p.get("armado") or None, p.get("adicionales"))
 
+    # Secciones de columna dibujadas en la app (sin ETABS)
+    def columna_libre_analizar(self, p: Dict[str, Any]) -> Dict[str, Any]:
+        """Diagrama y superficie de interacción, pares demanda-capacidad y cortante por capacidad."""
+        from .columnas.seccion_libre import analizar
+        return analizar(p["seccion"], p["materiales"], p.get("cargas") or {}, float(p["hn"]), p.get("opciones"))
+
+    def columna_libre_unir(self, p: Dict[str, Any]) -> Dict[str, Any]:
+        """Contorno de la sección unida con un rectángulo (dos esquinas)."""
+        from .columnas.seccion_libre import unir_rectangulo
+        return {"contorno": unir_rectangulo(p.get("contorno") or [], p["rectangulo"])}
+
+    def columna_libre_enviar_sap(self, p: Dict[str, Any]) -> Dict[str, Any]:
+        from .columnas.seccion_libre import enviar_sap
+        return enviar_sap(p["seccion"], p["materiales"])
+
     def disenar_columnas(self, p: Dict[str, Any]) -> Dict[str, Any]:
         """Todas las columnas (o las de un nivel): resumen y armado 3D; el detalle queda en caché."""
         cfg = ConfiguracionColumnas.from_dict(p.get("config_columnas"))
         out = disenar_columnas(self._modelo(), cfg, p.get("nivel") or None, p.get("armados"), p.get("adicionales"), p.get("grupo") or None, p.get("estribos"), self.avisar,
-                                malla=bool(p.get("malla", False)), excluir=p.get("excluir"))   # la app solo recibe resumen y armado 3D: sin puntos de dibujo
+                                malla=bool(p.get("malla", False)), excluir=p.get("excluir"), libres=p.get("libres"))   # la app solo recibe resumen y armado 3D: sin puntos de dibujo
         self.cache_col.update(out["resultados"])
         return {"resumen": out["resumen"], "errores": out["errores"],
                 "armado3d": {k: armado_3d(r) for k, r in out["resultados"].items()}}
@@ -406,25 +467,25 @@ class ServidorIPC:
         from .muros_engine import (_altura_muro, _altura_piso, _json, alturas_en_muro, cargas_demo, cargas_modelo,
                                    desplazamiento_modelo, ec_muro, fc_muro, seccion_muro, vigas_perpendiculares)
         ed = self._modelo()
-        sec = seccion_muro(ed, p["id"], p.get("armado"), p.get("angulo"), p.get("materiales"))
+        sec = seccion_muro(ed, p["id"], p.get("armado"), p.get("angulo"))
         nivel = p["id"].split("|", 1)[0]
         return _json({"seccion": sec.to_dict(), "cargas_modelo": cargas_modelo(ed, p["id"]),
                       "cargas_demo": cargas_demo(ed, p["id"], sec), "hm": _altura_muro(ed, p["id"].split("|", 1)[1]),
-                      "hu": _altura_piso(ed, nivel), "desplazamiento": desplazamiento_modelo(ed, p["id"].split("|", 1)[1]),
+                      "hu": _altura_piso(ed, nivel, p["id"].split("|", 1)[1]), "desplazamiento": desplazamiento_modelo(ed, p["id"].split("|", 1)[1]),
                       "fc": fc_muro(ed, p["id"]), "Ec": ec_muro(ed, p["id"]), "vigas_perpendiculares": vigas_perpendiculares(ed, p["id"], sec),
                       **alturas_en_muro(ed, p["id"].split("|", 1)[1], nivel)})
 
     def muro_seccion_libre(self, p: Dict[str, Any]) -> Dict[str, Any]:
         """Sección dibujada en la app: sus paños con armado automático (sin ETABS)."""
         from .muros_engine import _json, seccion_libre
-        return _json({"seccion": seccion_libre(list(p.get("paneles") or []), p.get("armado"), p.get("materiales"),
+        return _json({"seccion": seccion_libre(list(p.get("paneles") or []), p.get("armado"),
                                                str(p.get("nombre") or "")).to_dict()})
 
     def muro_proponer(self, p: Dict[str, Any]) -> Dict[str, Any]:
-        """Diseño inicial de una sección con sus cargas: bordes, malla, estribos y grapas."""
+        """Armado de partida de una sección con sus cargas: el que cumple flexocompresión."""
         from .muros_engine import _json, proponer_muro
         return _json({"seccion": proponer_muro(p["seccion"], p.get("materiales") or {}, list(p.get("cargas") or []),
-                                               p.get("opciones"), p.get("armado")).to_dict()})
+                                               p.get("armado")).to_dict()})
 
     def muro_geometria(self, p: Dict[str, Any]) -> Dict[str, Any]:
         """Contorno (unión de paños) y centroide de una sección editada, sin cambiar su armado."""
@@ -481,8 +542,8 @@ class ServidorIPC:
         info = dict(self._modelo().info or {})
         op = dict(info.get("opciones_importacion") or {})
         fuente = FuenteEtabs()
-        abierto = fuente.modelo_abierto() if fuente.disponible() else None
         importado = str(info.get("archivo") or "") or None
+        abierto = fuente.modelo_abierto(importado) if fuente.disponible() else None
         igual = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))  # noqa: E731
         if abierto and importado and not igual(abierto, importado):
             raise RuntimeError(f"ETABS tiene abierto «{os.path.basename(abierto)}», pero la app importó «{os.path.basename(importado)}»: "
@@ -598,6 +659,20 @@ class ServidorIPC:
             raise ValueError("Defina una escalera antes de exportar su plano.")
         return generar_dxf_cimentacion(planos, p.get("estilos_cad"), tipo="escaleras")
 
+    # Detalles típicos: params = {clave, estilos_cad}
+    def detalles_lista(self, _p: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Detalles típicos y especificaciones de la ventana «Plano en AutoCAD», cada uno con su plano."""
+        from .detalles.catalogo import lista
+        return lista()
+
+    def enviar_autocad_detalle(self, p: Dict[str, Any]) -> Dict[str, Any]:
+        from .detalles.catalogo import generar_plano_detalle
+        return generar_plano_detalle(str(p["clave"]), p.get("estilos_cad"))
+
+    def exportar_dxf_detalle(self, p: Dict[str, Any]) -> Dict[str, Any]:
+        from .detalles.catalogo import generar_dxf_detalle
+        return generar_dxf_detalle(str(p["clave"]), p.get("estilos_cad"))
+
     def enviar_autocad(self, p: Dict[str, Any]) -> Dict[str, Any]:
         payload = p.get("payload") or self.cache.get(p.get("id_viga", ""))
         if payload is None:
@@ -663,7 +738,7 @@ def misma_geometria(a: VigaContinuaInputDTO, b: VigaContinuaInputDTO, tol_m: flo
     """Igual número de tramos, luces y anchos de apoyo (±1 cm), sección y materiales: condición para compartir un diseño."""
     if len(a.tramos) != len(b.tramos) or len(a.apoyos) != len(b.apoyos):
         return False
-    tramos_ok = all(abs(p.L_n - q.L_n) <= tol_m and (p.b, p.h, p.fc, p.fy) == (q.b, q.h, q.fc, q.fy) and len(p.x) == len(q.x)
+    tramos_ok = all(abs(p.L_n - q.L_n) <= tol_m and (p.b, p.h, p.fc, p.fy, p.perfil) == (q.b, q.h, q.fc, q.fy, q.perfil) and len(p.x) == len(q.x)
                     for p, q in zip(a.tramos, b.tramos))
     return tramos_ok and all(abs(p.dimension_paralela - q.dimension_paralela) <= tol_m for p, q in zip(a.apoyos, b.apoyos))
 
@@ -678,6 +753,19 @@ def _envolvente_casos(tramos: List[TramoContinuoDTO]) -> Dict[str, Dict[str, Lis
             m = np.array([s[campo] for s in series], dtype=float)
             salida[clave][campo] = np.take_along_axis(m, np.abs(m).argmax(axis=0)[None, :], axis=0)[0].tolist()
     return salida
+
+
+# Motores con librerías pesadas (scipy, shapely, ezdxf: 1.5 a 3.5 s la primera vez), que se importan al usarlos
+MODULOS_PESADOS = ("muros_engine", "losas_engine", "cimentacion_engine", "cad.dxf_documento")
+
+
+def _precargar() -> None:
+    """Importa en segundo plano lo que se carga al primer uso: la primera placa, losa o zapata no espera sus librerías."""
+    for m in MODULOS_PESADOS:
+        try:
+            importlib.import_module(f"{__package__}.{m}")
+        except Exception:   # noqa: BLE001 — un módulo que esta versión no trae; si falla de verdad, avisa al usarlo
+            pass
 
 
 def servir() -> None:
@@ -697,6 +785,7 @@ def servir() -> None:
     servidor.avisar = avisar
     salida.write(json.dumps({"id": None, "evento": "listo", "version": VERSION_IPC}) + "\n")
     salida.flush()
+    threading.Thread(target=_precargar, daemon=True).start()
     for linea in sys.stdin:
         linea = linea.lstrip("﻿").strip()
         if not linea:
@@ -709,6 +798,8 @@ def servir() -> None:
             respuesta = servidor.atender(peticion)
         salida.write(json.dumps(respuesta, ensure_ascii=False) + "\n")
         salida.flush()
+        if respuesta.get("id") is not None and peticion.get("method") in ("cargar_modelo", "restaurar_modelo") and "result" in respuesta:
+            servidor.abrir_procesos()
 
 
 def generar_snapshot(directorio: str) -> Dict[str, int]:

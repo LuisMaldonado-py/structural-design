@@ -14,6 +14,7 @@
 // Unidades: m, abscisas desde el extremo (x1, y1) de la viga, como el detallado.
 
 import type { Recalculo } from "../engine/capacidad";
+import { perfilEn } from "../engine/perfilViga";
 import type { BarraDespiece, Cota, Edificio, OffsetApoyo, PayloadDiseno, SeccionTransversal, VigaEdificio } from "../types/beamDTO";
 import { apoyosContinuanArriba, vigasCruzadas } from "./geometria";
 import { carasApoyos } from "./modeloFisico";
@@ -171,7 +172,10 @@ export function desplazarApoyosRender(p: PayloadDiseno, v: VigaEdificio, ed: Edi
  */
 export function dibujoFisico(p: PayloadDiseno, v: VigaEdificio, ed: Edificio, offs: Record<string, OffsetApoyo>): { pVis: PayloadDiseno; mapa: MapaAbscisas } {
   const apoyos_render = desplazarApoyosRender(p, v, ed, offs);
-  const tramos_render = p.tramos_render.map((t, k) => ({ ...t, x_inicio: apoyos_render[k]?.x_fin ?? t.x_inicio, x_fin: apoyos_render[k + 1]?.x_inicio ?? t.x_fin }));
+  const tramos_render = p.tramos_render.map((t, k) => {
+    const x_inicio = apoyos_render[k]?.x_fin ?? t.x_inicio, x_fin = apoyos_render[k + 1]?.x_inicio ?? t.x_fin;
+    return { ...t, x_inicio, x_fin, ...(t.perfil?.length ? { perfil: perfilEn(t, x_inicio, x_fin) } : {}) };
+  });
   // Las vigas que cruzan los tramos y, del motor, las vigas de apoyo (cortadas en el extremo de la viga)
   const vigas_cruzadas = [...vigasCruzadas(ed, v, p.tramos_render), ...(p.vigas_cruzadas ?? [])].sort((a, b) => a.x_inicio - b.x_inicio);
   return completarPayloadFisico(p, { ...p, apoyos_render, tramos_render, vigas_cruzadas });

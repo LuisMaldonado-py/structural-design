@@ -337,11 +337,15 @@ class SuperficieInteraccion:
         return math.degrees(math.atan2(M2, M3)) % 360.0
 
     def _plano(self, psi_deg: float, tipo: str, n: int = 80) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        Ps, cont = self._cortes(tipo, n)
-        dx, dy = self.direccion(psi_deg)
-        mpos, mneg = self._recta(cont, dx, dy)
-        vale = np.isfinite(mpos) & np.isfinite(mneg)
-        return Ps[vale], mpos[vale], mneg[vale]
+        cache: Dict[Tuple[float, str, int], Tuple[np.ndarray, np.ndarray, np.ndarray]] = self.__dict__.setdefault("_cache_planos", {})
+        clave = (psi_deg, tipo, n)
+        if clave not in cache:
+            Ps, cont = self._cortes(tipo, n)
+            dx, dy = self.direccion(psi_deg)
+            mpos, mneg = self._recta(cont, dx, dy)
+            vale = np.isfinite(mpos) & np.isfinite(mneg)
+            cache[clave] = (Ps[vale], mpos[vale], mneg[vale])
+        return cache[clave]
 
     def diagrama_plano(self, psi_deg: float, tipo: str = "nominal", n: int = 80) -> Dict[str, List[float]]:
         """Diagrama P-M en el plano del momento resultante ψ: rama + (dirección ψ) y rama − (ψ + 180°)."""
@@ -375,6 +379,13 @@ class SuperficieInteraccion:
         if cap <= 1e-9:
             return self.dc(P, M2, M3, tipo), 0.0
         return m / cap, cap
+
+    def excede(self, P: float, M2: float, M3: float, tipo: str = "reducido") -> bool:
+        """``dc(...) > 1`` sin buscar el valor: basta ver si el punto (P, M2, M3) queda fuera de la superficie."""
+        m = math.hypot(M2, M3)
+        if m < 1e-9:
+            return self.dc(P, M2, M3, tipo) > 1.0
+        return not m - self.momento_capacidad(P, M2, M3, tipo) < 0
 
     def dc(self, P: float, M2: float, M3: float, tipo: str = "reducido") -> float:
         """D/C con excentricidad constante: el rayo (P, M2, M3)·s que toca la superficie."""

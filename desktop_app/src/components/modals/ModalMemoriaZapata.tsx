@@ -10,7 +10,7 @@ import { fmt2, formatoCota, nombreCombo } from "../../lib/geometria";
 import { cajaDe } from "../../lib/lienzoPlano";
 import { planoZapata } from "../../lib/planoZapata";
 import { useBeamStore } from "../../store/useBeamStore";
-import { NOMBRE_TIPO_ZAPATA, useCimentacionStore } from "../../store/useCimentacionStore";
+import { etiquetaElemento, NOMBRE_TIPO_ZAPATA, useCimentacionStore } from "../../store/useCimentacionStore";
 import type { ResultadoZapata } from "../../types/cimentacionDTO";
 import { altoPunzonamientoApilado, GraficoCorte, GraficoFlexion, GraficoPresion, GraficoPunzonamiento, PALETA_ZAPATA_MEMORIA as PZ, type GeoZapata } from "../views/graficosZapata";
 import { VistaPlanoMuro } from "../views/VistaPlanoMuro";
@@ -21,7 +21,6 @@ import { BarraMemoria, useZoomMemoria } from "./VisorMemoria";
 
 const n1 = (v: number) => v.toFixed(1);
 const n2 = (v: number | null | undefined) => (v !== null && v !== undefined && Number.isFinite(v) ? v.toFixed(2) : "—");
-const etiqueta = (id: string) => id.replace(/^[^-]*-/, "");
 const ANCHO_HOJA = 700;
 const ANCHO_FIG = 600, SEP_FIG = 16;
 
@@ -91,7 +90,7 @@ function MemoriaZapata({ r, g, elementos }: { r: ResultadoZapata; g: GeoZapata; 
         ["r", `${c.recubrimiento} cm`, "Recubrimiento contra el suelo"],
       ]} />
       <TablaMem titulo={T("Acciones en la base (P > 0 en compresión)")} cab={["Elemento", "Carga", "P (tonf)", "Mx (tonf·m)", "My (tonf·m)"]}
-                filas={Object.entries(casos).flatMap(([k, vs]) => Object.entries(vs).map(([e, v]) => [etiqueta(e), k, n2(v[0]), n2(v[1]), n2(v[2])]))} />
+                filas={Object.entries(casos).flatMap(([k, vs]) => Object.entries(vs).map(([e, v]) => [etiquetaElemento(e), k, n2(v[0]), n2(v[1]), n2(v[2])]))} />
 
       <H2>2. Dimensiones de la zapata</H2>
       <TablaParametros titulo={T("Dimensiones")} filas={[
@@ -170,18 +169,16 @@ function MemoriaZapata({ r, g, elementos }: { r: ResultadoZapata; g: GeoZapata; 
 
       <H2>8. Verificación por punzonamiento</H2>
       {pz.length ? pz.map(([id, v]) => {
-        const ls = v.lambda_s ?? 1, conLs = ls < 0.9999, L = conLs ? "\\lambda_s" : "";
         return (
           <div key={id}>
-            <H3>{etiqueta(id)} · {nombreCombo(v.combo)}</H3>
-            {v.poligono && <P>Placa en L o T, como una columna: perímetro a <TexT f="d/2" /> de su envolvente convexa; β del rectángulo que lo encierra.</P>}
+            <H3>{etiquetaElemento(id)} · {nombreCombo(v.combo)}</H3>
+            {v.poligono && <P>Sección en L o T: perímetro a <TexT f="d/2" /> de su envolvente convexa; β del rectángulo que lo encierra.</P>}
             <Ec f={`d = ${n2(v.d ?? r.d)}\\ \\text{m} \\qquad b_o = ${n2(v.bo)}\\ \\text{m} \\qquad V_u = ${n1(v.Vu)}\\ \\text{tonf}`} />
             <Ec f={`v_u = \\frac{V_u}{b_o d} + \\frac{\\gamma_v M_u c}{J_c} = ${n2(v.vu_v ?? v.vu)} + ${n2(v.vu_m ?? 0)} = ${n2(v.vu)}\\ \\text{kgf/cm}^2`} ref_="E.060 11.12.1.2 y 11.12.6 (transferencia de momento)" />
             {v.vc && <>
-              <Ec f={`v_{c1} = 1.06\\,${L}\\sqrt{f'_c} = ${n2(v.vc[2])}\\ \\text{kgf/cm}^2`} />
-              <Ec f={`v_{c2} = 0.53\\left(1 + \\frac{2}{\\beta_c}\\right)${L}\\sqrt{f'_c} = ${n2(v.vc[0])}\\ \\text{kgf/cm}^2 \\qquad \\beta_c = ${n2(v.beta)}`} />
-              <Ec f={`v_{c3} = 0.27\\left(2 + \\frac{\\alpha_s d}{b_o}\\right)${L}\\sqrt{f'_c} = ${n2(v.vc[1])}\\ \\text{kgf/cm}^2 \\qquad \\alpha_s = ${v.alfa_s}`} ref_="E.060 11.12.2.1" />
-              {conLs && <Ec f={`\\lambda_s = \\sqrt{\\frac{2}{1 + 0.004\\,d}} = ${ls.toFixed(3)}`} ref_="ACI 318-19 22.6.5.2, criterio del proyecto" />}
+              <Ec f={`v_{c1} = 1.06\\,\\sqrt{f'_c} = ${n2(v.vc[2])}\\ \\text{kgf/cm}^2`} />
+              <Ec f={`v_{c2} = 0.53\\left(1 + \\frac{2}{\\beta_c}\\right)\\sqrt{f'_c} = ${n2(v.vc[0])}\\ \\text{kgf/cm}^2 \\qquad \\beta_c = ${n2(v.beta)}`} />
+              <Ec f={`v_{c3} = 0.27\\left(2 + \\frac{\\alpha_s d}{b_o}\\right)\\sqrt{f'_c} = ${n2(v.vc[1])}\\ \\text{kgf/cm}^2 \\qquad \\alpha_s = ${v.alfa_s}`} ref_="E.060 11.12.2.1" />
             </>}
             <Ec f={`v_u = ${n2(v.vu)}\\ \\text{kgf/cm}^2 \\;${v.dc <= 1 ? "\\le" : ">"}\\; \\phi v_c = ${n2(v.phi_vc)}\\ \\text{kgf/cm}^2,\\quad \\phi = 0.85 \\qquad \\frac{D}{C} = ${n2(v.dc)}`} />
           </div>
@@ -204,7 +201,7 @@ function MemoriaZapata({ r, g, elementos }: { r: ResultadoZapata; g: GeoZapata; 
       <H2>{ap ? 10 : 9}. Verificación de longitud de anclaje</H2>
       {anc.map(([id, a]) => (
         <div key={id}>
-          <H3>{etiqueta(id)}: barras Ø{a.diametro}</H3>
+          <H3>{etiquetaElemento(id)}: barras Ø{a.diametro}</H3>
           <Ec f={`l_{dc} = \\max\\left(0.075\\,\\frac{f_y}{\\sqrt{f'_c}}\\,d_b,\\ 0.0044\\,f_y d_b,\\ 20\\ \\text{cm}\\right) = ${n2(a.ldc)}\\ \\text{m} \\qquad l_{dg} = ${n2(a.ldg)}\\ \\text{m}`} ref_="E.060 12.3.2 (compresión) y 12.5.2 (gancho en tracción, con sismo)" />
           <Ec f={`H_{zm} = \\max(l_{dc}, l_{dg}) + 0.10 = ${n2(a.h_req)}\\ \\text{m} \\;${a.dc <= 1 ? "\\le" : ">"}\\; h_z = ${n2(a.h)}\\ \\text{m} \\qquad \\frac{D}{C} = ${n2(a.dc)}`} ref_="E.060 15.7" />
         </div>

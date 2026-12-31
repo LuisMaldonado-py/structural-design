@@ -11,7 +11,7 @@ import { EjesPlanta, K_PLANTA, TXT_NOMBRE, TXT_NOMBRE_VIGA, useTamAnotacion } fr
 import { teclaParaVista } from "../modals/VentanaModal";
 import { reglaMuroAlb } from "../../lib/sistemaProyecto";
 import * as d3 from "d3";
-import { Calculator, Eye, Loader2, MousePointer2, RefreshCw, Trash2 } from "lucide-react";
+import { Calculator, ChevronLeft, ChevronRight, Eye, Loader2, MousePointer2, RefreshCw, Trash2 } from "lucide-react";
 import { IcoAutocad, IcoCargaLineal, IcoFranja, IcoVigaBorde, IcoVigaChata, IcoVigueta } from "../ui/Iconos";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { backend } from "../../api/backend";
@@ -20,6 +20,7 @@ import { bordesLiberados, liberadosPano } from "../../lib/bordesLosa";
 import { columnaFisica, deNivel, extensionPlanta, fmt2, huellaColumna, repartirBordes, trazoMurosUnidos, seccionTxt } from "../../lib/geometria";
 import { modeloFisico } from "../../lib/modeloFisico";
 import { girar, indiceCad, trasladar } from "../../lib/planoCad";
+import { peldanosColumna } from "../../lib/lienzoPlano";
 import { armadoLosas, franjaEnArmado } from "../../lib/planoLosa";
 import { extensionZoom, seguirCentro, sinAutoscroll } from "../../lib/zoomSeguro";
 import { useBeamStore } from "../../store/useBeamStore";
@@ -109,7 +110,8 @@ export function PlantaLosa() {
   const nivel = nivelPatronLosas(nivelPanel, st);   // en un piso típico, la planta es la de su maestro
   const v = vistaLosa(st, vista);
   // Lo que muestra esta ventana: sin un diseño vigente solo hay «Modelo» (y se puede editar sin volver a diseñar)
-  const mostrar = resultadoVigente(nivel, st) || v.mostrar === "3d" ? v.mostrar : "modelo";
+  const vigente = resultadoVigente(nivel, st);
+  const mostrar = v.mostrar === "3d" || (vigente && (v.mostrar !== "casos" || vigente.alternancia)) ? v.mostrar : "modelo";
   const editable = mostrar === "modelo";            // solo «Modelo» se edita: de él salen todas las demás vistas
   // «3D» reemplaza el svg de la planta: al volver, el zoom, los clics y el encuadre se enganchan al svg nuevo
   const conPlanta = mostrar !== "3d";
@@ -117,7 +119,10 @@ export function PlantaLosa() {
   const herramienta: HerramientaLosa = editable ? st.herramienta : "seleccionar", seleccion = editable ? st.seleccion : null;
   const { setHerramienta, seleccionar } = st;
   const modelo = nivelLosas(st, nivel);
-  const res = resultadoVigente(nivel, st);
+  const res = vigente;
+  // «Casos de carga viva»: los paños que la llevan en el caso que mira esta ventana
+  const casos = res?.alternancia?.casos ?? null, caso = casos ? Math.min(v.caso, casos.length - 1) : 0;
+  const conViva = new Set(mostrar === "casos" ? casos?.[caso].panos : []);
   const hayResultado = !!st.resultados[nivel];
   const general = useVistaAutocadFiel(), fiel = v.fiel ?? general;
   const tinta = useMemo(() => tintaAutocad(), [fiel]);   // eslint-disable-line react-hooks/exhaustive-deps
@@ -131,9 +136,13 @@ export function PlantaLosa() {
   [ed, fisico, nivel, modelo.panos, st.secciones, st.config.extremos_apoyados]);
   const editableRef = useRef(editable);
   editableRef.current = editable;
-  /** Huellas de los apoyos del nivel: vigas, muros y columnas. */
-  const apoyos = useMemo<number[][][]>(() => (!ed || !fisico ? [] : [...fisico.vigas.map((v) => v.poligono), ...fisico.muros.contornos.values(),
-    ...ed.columnas.filter((c) => deNivel(c, nivel)).map((c) => fisico.columnas.get(c.id) ?? huellaColumna(columnaFisica(c, offsets[c.id])))]), [ed, fisico, nivel, offsets]);
+  /** Huellas de los apoyos del nivel: vigas, muros y columnas (`apoyosArmado`: como las recorta el acero del plano). */
+  const [apoyos, apoyosArmado] = useMemo<[number[][][], number[][][]]>(() => {
+    if (!ed || !fisico) return [[], []];
+    const otros = [...fisico.vigas.map((v) => v.poligono), ...fisico.muros.contornos.values()];
+    const cols = ed.columnas.filter((c) => deNivel(c, nivel)).map((c) => ({ forma: c.forma, h: fisico.columnas.get(c.id) ?? huellaColumna(columnaFisica(c, offsets[c.id])) }));
+    return [[...otros, ...cols.map((c) => c.h)], [...otros, ...cols.flatMap((c) => peldanosColumna(c.h, c.forma))]];
+  }, [ed, fisico, nivel, offsets]);
   // «D/C máximo» y rótulos de franja: cada paño hasta las caras de sus apoyos como se dibujan y sin salir de la losa
   // (estables entre cuadros del zoom: la capa no rehace sus rayos al acercar)
   const caraEn = useCallback((p: P2, u: P2) => rayo(apoyos, p, u), [apoyos]);
@@ -144,7 +153,7 @@ export function PlantaLosa() {
   const hoja = useMemo(() => (ed && mostrar === "plano" ? hojaLosasPiso(nivel, st, { ed, offs: offsets, esAlb: reglaMuroAlb(useBeamStore.getState().config, colorArea) }) : null),
     [ed, mostrar, nivel, offsets, st.niveles, st.resultados, st.secciones, st.config, st.tipicos, sistemas, colorArea]); // eslint-disable-line react-hooks/exhaustive-deps
   // «Armado»: el mismo acero del plano de AutoCAD, con los colores de la app
-  const armado = useMemo(() => (res && mostrar === "armado" ? armadoLosas(res, st.secciones, apoyos, modelo.panos) : null), [res, mostrar, st.secciones, apoyos, modelo.panos]);
+  const armado = useMemo(() => (res && mostrar === "armado" ? armadoLosas(res, st.secciones, apoyosArmado, modelo.panos) : null), [res, mostrar, st.secciones, apoyosArmado, modelo.panos]);
   const herrRef = useRef(herramienta);
   herrRef.current = herramienta;
   const [cursor, setCursor] = useState<P2 | null>(null);
@@ -488,7 +497,7 @@ export function PlantaLosa() {
   if (mostrar === "3d") {
     return (
       <Suspense fallback={<Cargando texto="Cargando el 3D…" sobre />}>
-        <Losa3D nivel={nivel} cinta={<SelectorMostrar vigente={!!res} mostrar={mostrar} setMostrar={(m) => st.setMostrar(m, vista)} />} />
+        <Losa3D nivel={nivel} cinta={<SelectorMostrar vigente={!!res} conCasos={!!casos} mostrar={mostrar} setMostrar={(m) => st.setMostrar(m, vista)} />} />
       </Suspense>
     );
   }
@@ -516,7 +525,7 @@ export function PlantaLosa() {
             {modelo.panos.map((p) => {
               const activa = sel(`pano:${p.id}`);
               return (
-                <polygon key={p.id} {...(editable ? { "data-losa": `pano:${p.id}` } : {})} points={pts(p.poligono)} fill={activa ? "rgba(14,165,233,0.16)" : "var(--sb-slab)"}
+                <polygon key={p.id} {...(editable ? { "data-losa": `pano:${p.id}` } : {})} points={pts(p.poligono)} fill={activa ? "rgba(14,165,233,0.16)" : conViva.has(p.id) ? "var(--sb-viva)" : "var(--sb-slab)"}
                          stroke={activa ? "var(--sb-select)" : "var(--sb-slab-stroke)"} strokeWidth={activa ? 1.8 : 1} vectorEffect="non-scaling-stroke"
                          style={{ cursor: editable && herramienta === "seleccionar" ? "pointer" : undefined }} />
               );
@@ -687,6 +696,7 @@ export function PlantaLosa() {
       <CintaLosa herramienta={herramienta} setHerramienta={setHerramienta} paso={herramienta === "cad_encajar" ? (!encaje.cad ? "Punto del plano de referencia" : !encaje.mod ? "Su punto en el modelo (eje, cara o esquina)" : !encaje.cad2 ? "Segundo punto del plano para girarlo · Esc: solo mover" : "Su punto en el modelo")
                    : herramienta === "cad_consultar" ? "Clic en una línea del plano" : inicio ? "Segundo punto · Esc cancela" : herramienta !== "seleccionar" ? "Primer punto (las cotas son a las caras de los apoyos)" : null} calculando={st.calculando === nivel}
                  disenar={() => void disenar()} hayResultado={hayResultado} vigente={!!res} mostrar={mostrar} setMostrar={(m) => st.setMostrar(m, vista)}
+                 casos={casos?.map((c) => c.nombre) ?? null} caso={caso} setCaso={(n) => st.setCaso(n, vista)}
                  capas={capas} setVer={(c, x) => st.setVer(c, x, vista)}
                  nivel={nivel} z={ed.niveles.find((n) => n.nombre === nivel)?.z ?? 0} sinPanos={!modelo.panos.length}
                  automaticas={modelo.franjasAutomaticas} setAutomaticas={(v) => st.setFranjasAutomaticas(nivel, v)}
@@ -789,8 +799,8 @@ function PanelSeleccionLosa({ nivel, caras }: { nivel: string; caras: (p: P2) =>
 }
 
 /** «Mostrar» de cada ventana, como ETABS; sin diseño vigente, el modelo y el 3D (solo el concreto). */
-function SelectorMostrar({ vigente, mostrar, setMostrar }: { vigente: boolean; mostrar: MostrarLosa; setMostrar: (m: MostrarLosa) => void }) {
-  const opciones = (Object.keys(NOMBRE_MOSTRAR_LOSA) as MostrarLosa[]).filter((k) => vigente || k === "modelo" || k === "3d");
+function SelectorMostrar({ vigente, conCasos, mostrar, setMostrar }: { vigente: boolean; conCasos: boolean; mostrar: MostrarLosa; setMostrar: (m: MostrarLosa) => void }) {
+  const opciones = (Object.keys(NOMBRE_MOSTRAR_LOSA) as MostrarLosa[]).filter((k) => (k === "casos" ? conCasos : vigente || k === "modelo" || k === "3d"));
   return (
     <select className="sb-input h-[19px] px-0.5 text-[10.5px]" value={opciones.includes(mostrar) ? mostrar : "modelo"} onChange={(e) => setMostrar(e.target.value as MostrarLosa)}>
       {opciones.map((k) => <option key={k} value={k}>{NOMBRE_MOSTRAR_LOSA[k]}</option>)}
@@ -798,10 +808,27 @@ function SelectorMostrar({ vigente, mostrar, setMostrar }: { vigente: boolean; m
   );
 }
 
+/** Caso de carga viva que se mira: en la lista o uno por uno. */
+function SelectorCaso({ casos, caso, setCaso }: { casos: string[]; caso: number; setCaso: (n: number) => void }) {
+  const boton = (paso: number, titulo: string, icono: ReactNode) => (
+    <button title={titulo} aria-label={titulo} onClick={() => setCaso((caso + paso + casos.length) % casos.length)}
+            className="flex h-[19px] w-[18px] items-center justify-center rounded-[2px] hover:bg-[var(--sb-hover-bg,rgba(0,0,0,0.06))]">{icono}</button>
+  );
+  return (
+    <span className="flex items-center">
+      {boton(-1, "Caso anterior", <ChevronLeft size={12} />)}
+      <select className="sb-input h-[19px] px-0.5 text-[10.5px]" title="Paños con carga viva; la carga muerta va en todos" value={caso} onChange={(e) => setCaso(Number(e.target.value))}>
+        {casos.map((n, i) => <option key={i} value={i}>{i + 1} de {casos.length} · {n}</option>)}
+      </select>
+      {boton(1, "Caso siguiente", <ChevronRight size={12} />)}
+    </span>
+  );
+}
+
 /** Cinta de la planta de losas: herramientas, Diseñar y resultados a mostrar. */
-function CintaLosa({ herramienta, setHerramienta, paso, calculando, disenar, hayResultado, vigente, mostrar, setMostrar, capas, setVer, nivel, z, sinPanos, automaticas, setAutomaticas, onMetrado, hayCad, onCad, onPlano, onReleer }: {
+function CintaLosa({ herramienta, setHerramienta, paso, calculando, disenar, hayResultado, vigente, mostrar, setMostrar, casos, caso, setCaso, capas, setVer, nivel, z, sinPanos, automaticas, setAutomaticas, onMetrado, hayCad, onCad, onPlano, onReleer }: {
   herramienta: HerramientaLosa; setHerramienta: (h: HerramientaLosa) => void; paso: string | null; calculando: boolean; disenar: () => void;
-  hayResultado: boolean; vigente: boolean; mostrar: MostrarLosa; setMostrar: (m: MostrarLosa) => void; capas: Record<CapaLosa, boolean>; setVer: (c: CapaLosa, v: boolean) => void; nivel: string; z: number; sinPanos: boolean;
+  hayResultado: boolean; vigente: boolean; mostrar: MostrarLosa; setMostrar: (m: MostrarLosa) => void; casos: string[] | null; caso: number; setCaso: (n: number) => void; capas: Record<CapaLosa, boolean>; setVer: (c: CapaLosa, v: boolean) => void; nivel: string; z: number; sinPanos: boolean;
   automaticas: boolean; setAutomaticas: (v: boolean) => void; onMetrado: () => void; hayCad: boolean; onCad: () => void; onPlano: (() => void) | null; onReleer: () => void;
 }) {
   const boton = (h: HerramientaLosa, icono: ReactNode, titulo: string) => (
@@ -836,7 +863,8 @@ function CintaLosa({ herramienta, setHerramienta, paso, calculando, disenar, hay
         <input type="checkbox" className="sb-check" checked={automaticas} onChange={(e) => setAutomaticas(e.target.checked)} />Franjas automáticas
       </label>}
       {sep}
-      <SelectorMostrar vigente={vigente} mostrar={mostrar} setMostrar={setMostrar} />
+      <SelectorMostrar vigente={vigente} conCasos={!!casos} mostrar={mostrar} setMostrar={setMostrar} />
+      {mostrar === "casos" && casos && <SelectorCaso casos={casos} caso={caso} setCaso={setCaso} />}
       {mostrar !== "plano" && (
         <span className="relative">
           <button title="Capas visibles" aria-label="Capas visibles" onClick={() => setVerAbierto(!verAbierto)}

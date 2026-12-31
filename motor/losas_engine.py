@@ -12,7 +12,9 @@ Pasos (lo que se haría a mano en ETABS, solo para ese piso):
    vigas chatas y de borde dibujadas en la app, como una chata de ETABS: barra b × h en el plano de la losa, llevada
    del eje de un apoyo al del otro; no parten tramos ni bandas de franjas.
 2. Malla «Rectangular» de ETABS por paño (``tam_malla``, refinada a lo largo de chatas y tabiques), casos CM y CV,
-   combinación 1.4·CM + 1.7·CV (sin alternancia de la carga viva).
+   combinación 1.4·CM + 1.7·CV. Con «Alternancia de carga viva» (losas/alternancia.py), además, los casos que cargan
+   solo parte de los paños: cada paño se resuelve por separado con la misma factorización y los casos se suman; las
+   franjas llevan su envolvente (M⁺ del máximo, M⁻ del mínimo, |Vu| mayor) y la deflexión, la del caso más desfavorable.
 3. Franjas de diseño: una por paño corrido en la dirección de las viguetas (ancho = una vigueta, sobre la más cercana
    al centro) o de 1 m en las dos direcciones de la maciza, y en el aligerado otra bajo cada tabique que la del centro
    no ve (bajo un tabique paralelo, doble vigueta); momentos y cortantes integrados como «Strip Forces» de
@@ -33,10 +35,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .columnas.geometria import area_centroide, inercias
 from .export.json_exporter import limpiar
 from .etabs.schemas import ConfiguracionLosas, EdificioDTO, ModeloLosasDTO, NivelDTO, PanoLosaDTO, PlacaDTO
+from .losas import alternancia as alt
 from .losas import armado as arm
 from .losas import chata as dis_chata
+from .losas.alternancia import HOLGURA_VECINO, cubierto as _cubierto
 from .losas.deflexiones import PERALTE_MINIMO, verificar as verificar_deflexion
 from .losas.diseno import Material, SeccionDiseno, as_requerido, i_cr, m_cr, phi_mn, phi_vc
 from .losas.elementos import j_rectangulo
@@ -93,7 +98,8 @@ def contexto(ed: EdificioDTO, p: Dict[str, Any]) -> Contexto:
     if k is None:
         raise ValueError(f"No existe el nivel «{modelo.nivel}».")
     cfg = ConfiguracionLosas.from_dict(p.get("config"))
-    arm.fijar_paso(cfg.paso_corte)          # todo lo que se corte en esta llamada, a múltiplos de 5 o 10 cm
+    # Todo lo que se corte en esta llamada, a múltiplos de 5 o 10 cm; con coeficientes, siempre de 10
+    arm.fijar_paso(0.10 if cfg.criterio_corte == "coeficientes" else cfg.paso_corte)
     return Contexto(ed, cfg, modelo, niveles[k], niveles[k + 1] if k + 1 < len(niveles) else None)
 
 
@@ -131,15 +137,23 @@ def vigas_fem(ctx: Contexto) -> Tuple[List[VigaFEM], List[LineaApoyo]]:
 
     def agregar(vid: str, a: Tuple[float, float], b: Tuple[float, float], bw: float, h: float, fc: float, cargas: Dict[str, float],
                 art: Tuple[bool, bool], exc: float, Ec: float = 0.0, rigido: Tuple[float, float] = (0.0, 0.0),
-                parciales: Sequence[Tuple[str, float, float, float, float]] = (), nu: float = 0.0) -> None:
+                parciales: Sequence[Tuple[str, float, float, float, float]] = (), nu: float = 0.0,
+                perfil: Sequence[Sequence[float]] = ()) -> None:
         L = math.hypot(b[0] - a[0], b[1] - a[1])
         if L < 0.05 or bw <= 0 or h <= 0:
             return
         E = e_concreto(fc or cfg.fc, Ec)
         G = E / (2 * (1 + (nu or NU)))
-        q = {"CM": (GAMMA_CONCRETO * bw * h if cfg.peso_vigas else 0.0) + cargas.get("CM", 0.0), "CV": cargas.get("CV", 0.0)}
+        area, rigideces = bw * h, []
+        if perfil:                                               # cartela: rigidez en 21 puntos y peso del área media
+            ss, hs, bs = zip(*perfil)
+            for s in np.linspace(0.0, L, 21):
+                hx, bx = float(np.interp(s, ss, hs)) / 100, float(np.interp(s, ss, bs)) / 100
+                rigideces.append((float(s), E * bx * hx ** 3 / 12, G * 5 / 6 * bx * hx, G * j_rectangulo(bx, hx)))
+            area = float(np.mean([r[2] for r in rigideces])) / (G * 5 / 6)
+        q = {"CM": (GAMMA_CONCRETO * area if cfg.peso_vigas else 0.0) + cargas.get("CM", 0.0), "CV": cargas.get("CV", 0.0)}
         vigas.append(VigaFEM(vid, a, b, bw, E * bw * h ** 3 / 12, G * 5 / 6 * bw * h, G * j_rectangulo(bw, h), mod, q, art[0], art[1],
-                             rigido[0], rigido[1], list(parciales)))
+                             rigido[0], rigido[1], list(parciales), rigideces))
         nx, ny = -(b[1] - a[1]) / L, (b[0] - a[0]) / L          # eje físico: corrido ``exc`` hacia la normal
         lineas.append(LineaApoyo(vid, "viga", (a[0] + exc * nx, a[1] + exc * ny), (b[0] + exc * nx, b[1] + exc * ny), bw, h))
 
@@ -158,7 +172,7 @@ def vigas_fem(ctx: Contexto) -> Tuple[List[VigaFEM], List[LineaApoyo]]:
             parciales += [(caso, float(d), float(d), float(P), float(P)) for caso, d, P in w.puntuales]
             rigido = (w.brazo_i * (1.0 if w.articulada_i else w.factor_rigido), w.brazo_j * (1.0 if w.articulada_j else w.factor_rigido))
             agregar(w.label or w.id, (w.x1, w.y1), (w.x2, w.y2), w.b / 100, w.h / 100, w.fc, uniformes, (w.articulada_i, w.articulada_j),
-                    w.excentricidad, w.Ec, rigido, parciales, w.nu)
+                    w.excentricidad, w.Ec, rigido, parciales, w.nu, w.perfil)
         return vigas, lineas
     for v in ed.vigas:
         if v.nivel != nivel:
@@ -271,11 +285,16 @@ def columnas_fem(ctx: Contexto) -> List[ColumnaFEM]:
             if not _de_nivel(c.nivel, nivel) or nivel is None or nivel.altura <= 0:
                 continue
             E = e_concreto(c.fc or cfg.fc, c.Ec)
-            G, L = E / (2 * (1 + (c.nu or NU))), nivel.altura
+            G, L = E / (2 * (1 + (c.nu or NU))), c.altura_en(nivel)
             if c.forma == "C" and c.dims.get("D"):
                 D = c.dims["D"] / 100
                 A, I2, I3 = math.pi * D * D / 4, math.pi * D ** 4 / 64, math.pi * D ** 4 / 64
                 As, bx, by = 0.9 * A, D, D
+            elif c.forma == "P" and len(c.contorno) >= 3:              # su contorno (cm); Ix = ∫y² gira según el eje 3
+                pg = np.array(c.contorno, dtype=float) / 100
+                bx, by, A = c.bx, c.by, abs(area_centroide(pg)[0])
+                I3, I2, _ = inercias(pg)
+                As = 5 / 6 * A
             else:
                 bx, by = c.bx, c.by
                 A, I2, I3, As = bx * by, by * bx ** 3 / 12, bx * by ** 3 / 12, 5 / 6 * bx * by
@@ -330,27 +349,17 @@ def muros_fem(ctx: Contexto) -> Tuple[List[MuroFEM], List[LineaApoyo]]:
             if not _de_nivel(p.nivel, nivel):
                 continue
             E = E_ALBANILERIA if p.material == "albanileria" else e_concreto(p.fc or cfg.fc, p.Ec)
-            muros += [MuroFEM(p.id, a, b, p.espesor, E, nivel.altura, arriba, p.nu or NU, cfg.mod_muro) for a, b in _objetos_muro(p)]
+            muros += [MuroFEM(p.id, a, b, p.espesor, E, p.altura_en(nivel), arriba, p.nu or NU, cfg.mod_muro) for a, b in _objetos_muro(p)]
             if not arriba:
                 lineas.setdefault((round(p.x1 * 100), round(p.y1 * 100), round(p.x2 * 100), round(p.y2 * 100)),
                                   LineaApoyo(p.id, "muro", (p.x1, p.y1), (p.x2, p.y2), p.espesor))
     return muros, list(lineas.values())
 
 
-HOLGURA_VECINO = 0.35     # m: entre bordes de paños vecinos dibujados a la cara de una viga
-
-
 def _comun(a: Sequence[float], b: Sequence[float], c: Sequence[float], d: Sequence[float], tol: float) -> float:
     """Largo del borde a-b que acompaña al segmento c-d paralelo a menos de ``tol`` de él (m)."""
-    L = math.hypot(b[0] - a[0], b[1] - a[1])
-    if L < 1e-9:
-        return 0.0
-    ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
-    dist = [abs((q[0] - a[0]) * uy - (q[1] - a[1]) * ux) for q in (c, d)]
-    if max(dist) > tol:
-        return 0.0
-    s = sorted((q[0] - a[0]) * ux + (q[1] - a[1]) * uy for q in (c, d))
-    return max(0.0, min(L, s[1]) - max(0.0, s[0]))
+    t = alt.comun(a, b, c, d, tol)
+    return t[1] - t[0] if t else 0.0
 
 
 def bordes_liberados(panos: Sequence[PanoLosaDTO], tipo: Dict[str, str], apoyos: Sequence[LineaApoyo]) -> Dict[str, List[int]]:
@@ -407,6 +416,7 @@ class Analisis:
     cargas: Dict[str, float]              # caso → carga total (tonf)
     reacciones: Dict[str, float]
     chatas: List[ChataLosa] = field(default_factory=list)
+    viva: Optional["VivaAlternada"] = None          # solo con la alternancia de carga viva
 
     @property
     def huellas(self) -> List[LineaApoyo]:
@@ -414,7 +424,40 @@ class Analisis:
         return self.lineas + [c.huella for c in self.chatas]
 
 
+@dataclass
+class VivaAlternada:
+    """Carga viva por paños: la respuesta de cada paño de carga (y, al final, la de la viva que va en todos los casos: la
+    de las vigas y la de los tabiques que cruzan varios paños) y qué lleva cada caso. El primer caso es «Todos»."""
+    alternancia: alt.Alternancia
+    C: np.ndarray                         # (casos, partes): 1 donde la parte está cargada
+    u: np.ndarray                         # (GDL, partes)
+    M: np.ndarray                         # (partes, m, 4, 3)
+
+
 CASOS = ("CM", "CV")
+
+
+def carga_viva_alternada(ctx: Contexto, diseno: ModeloLosa, secs: Sequence[SeccionLosa], apoyos: Sequence[LineaApoyo],
+                         libs: Sequence[Liberacion], lin: Sequence[CargaLineal], total: np.ndarray) -> VivaAlternada:
+    """Casos de carga viva del piso (losas/alternancia.py) y la respuesta de cada paño, con la factorización del modelo.
+    ``total``: fuerzas nodales de toda la carga viva."""
+    panos = ctx.modelo.panos
+    libre = {(q.pano, q.a) for q in libs}                 # cada borde, por el vértice donde empieza
+    libres = {(i, k) for i, p in enumerate(panos) for k, a in enumerate(p.poligono) if (p.id, (a[0], a[1])) in libre}
+    alternancia = alt.armar([p.poligono for p in panos], [p.direccion.upper() if s.aligerada else "XY" for p, s in zip(panos, secs)],
+                            [(ln.a, ln.b, ln.ancho) for ln in apoyos], libres, [p.cv > 0 for p in panos])
+
+    def donde(c: CargaLineal) -> int:
+        """Paño de carga del tabique; −1 si no cae entero en uno."""
+        ks = {next((alternancia.unidad[i] for i, p in enumerate(panos) if dentro(p.poligono, np.array([x]), np.array([y]))[0]), -1)
+              for x, y in ((c.a[0] + t * (c.b[0] - c.a[0]), c.a[1] + t * (c.b[1] - c.a[1])) for t in (0.02, 0.5, 0.98))}
+        return ks.pop() if len(ks) == 1 else -1
+    F = diseno.cargas_por_pano("CV", alternancia.unidad, [(c, k) for c in lin if c.caso == "CV" and (k := donde(c)) >= 0])
+    F = np.column_stack([F, total - F.sum(axis=1)])
+    C = np.column_stack([alternancia.matriz(), np.ones(len(alternancia.casos))])
+    C[0] = 1.0
+    u = diseno.resolver(F)
+    return VivaAlternada(alternancia, C, u, np.stack([diseno.momentos(u[:, k]) for k in range(u.shape[1])]))
 
 
 def analizar(ctx: Contexto) -> Analisis:
@@ -441,8 +484,11 @@ def analizar(ctx: Contexto) -> Analisis:
     f = {c: diseno.cargas(c, lin) for c in CASOS}
     u = {c: diseno.resolver(f[c]) for c in CASOS}
     n = 3 * diseno.n
-    return Analisis(malla, panos, secs, lineas_v + lineas_m, diseno, u, np.stack([diseno.momentos(u[c]) for c in CASOS]),
-                    {c: float(-f[c][0:n:3].sum()) for c in CASOS}, {c: float(diseno.reacciones(u[c]).sum()) for c in CASOS}, chatas)
+    an = Analisis(malla, panos, secs, lineas_v + lineas_m, diseno, u, np.stack([diseno.momentos(u[c]) for c in CASOS]),
+                  {c: float(-f[c][0:n:3].sum()) for c in CASOS}, {c: float(diseno.reacciones(u[c]).sum()) for c in CASOS}, chatas)
+    if ctx.cfg.alternancia and f["CV"].any():
+        an.viva = carga_viva_alternada(ctx, diseno, secs, [ln for ln in an.lineas if not _chata(ln, _h_junto(an, ln))], libs, lin, f["CV"])
+    return an
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -534,17 +580,6 @@ def franjas_automaticas(an: Analisis, ctx: Contexto) -> List[Tuple[Franja, bool]
         cuenta[f.direccion] += 1
         f.id = f"F{f.direccion}{cuenta[f.direccion]}"
     return out + franjas_cargas(an, ctx, out)
-
-
-def _cubierto(tramos: Sequence[Tuple[float, float]], a: float, b: float) -> float:
-    """Largo de [a, b] cubierto por la unión de los tramos colineales (m): los segmentos de una viga partida en sus
-    columnas, o una viga y un muro seguidos, cuentan como una sola línea de apoyo."""
-    largo, hasta = 0.0, a
-    for r0, r1 in sorted((max(a, min(r)), min(b, max(r))) for r in tramos):
-        if r1 > r0 and r1 > hasta:
-            largo += r1 - max(r0, hasta)
-            hasta = r1
-    return largo
 
 
 def _solape(ln: LineaApoyo, en_x: bool, s0: float, s1: float) -> float:
@@ -725,6 +760,12 @@ def _tramos(f: Franja, ap: List[Apoyo]) -> List[Dict[str, Any]]:
     return ts
 
 
+def _sigue_losa(an: Analisis, ctx: Contexto, f: Franja, pano: Optional[str]) -> bool:
+    """El paño que sigue tras un apoyo extremo trabaja en el sentido de la franja (maciza o aligerado del mismo sentido)."""
+    k = next((i for i, p in enumerate(ctx.modelo.panos) if p.id == pano), None)
+    return k is not None and (not an.secciones[k].aligerada or ctx.modelo.panos[k].direccion.upper() == f.direccion)
+
+
 def _r(v: Any, n: int = 4) -> Any:
     if isinstance(v, np.ndarray):
         return np.round(v.astype(float), n).tolist()
@@ -755,7 +796,7 @@ def _fijos(ctx: Contexto, f: Franja) -> Dict[str, Any]:
 
 
 def _tramo_baston(t: Dict[str, Any], base: arm.Acero, b: arm.Acero, mat: Material) -> Tuple[float, float]:
-    return arm.tramo_inferior(t["s"], t["Mu"], t["a"], t["b"], phi_mn(base["as"], t["sd"], mat, True), b["d"], t["sd"], mat)
+    return arm.tramo_inferior(t["s"], t["Mmax"], t["a"], t["b"], phi_mn(base["as"], t["sd"], mat, True), b["d"], t["sd"], mat, t["coefs"], t["segun_diagrama"])
 
 
 def _inferior(bases: List[arm.Acero], refuerzos: List[arm.Acero], r_inf: List[Tuple[Dict[str, Any], float]], largo: float,
@@ -837,15 +878,21 @@ def disenar_franja(an: Analisis, ctx: Contexto, f: Franja, maciza: bool, automat
         k_u = sec.ancho / ancho                                     # a una vigueta, o a 1 m de maciza
         Mc, Vc = Mc * k_u, Vc * k_u                                 # (2, n): CM y CV del modelo de diseño
         t.update(k=k, ln=b - a, sec=sec, sd=sd, s=ss, Mu=fu @ Mc, Vu=fu @ Vc, Mc=Mc)
+        t.update(Mmax=t["Mu"], Mmin=t["Mu"], Vabs=np.abs(t["Vu"]))
+        if an.viva is not None:                                     # envolvente de los casos de carga viva
+            Mp, Vp, _ = cortes(m, an.viva.M, f.direccion, f.c, f.ancho, ss)
+            t["Mviva"] = an.viva.C @ (Mp * k_u)                     # (casos, n)
+            t["env"] = _envolvente(cfg, Mc[0], t["Mviva"], Vc[0], an.viva.C @ (Vp * k_u))
+            t.update(Mmax=t["env"]["Mmax"], Mmin=t["env"]["Mmin"], Vabs=np.maximum(np.abs(t["env"]["Vmax"]), np.abs(t["env"]["Vmin"])))
         if ancho.min() < 0.999 * f.ancho and automatica is False:
             ctx.avisos.append(f"Franja {f.id}: parte de su ancho queda fuera de la losa")
 
     # Flexión: As requerido en las caras y en el máximo positivo de cada tramo
     no_alcanza = False                                              # la sección no da: la doble vigueta pide viga chata
     for t in tramos:
-        sd, Mu, ln = t["sd"], t["Mu"], t["ln"]
+        sd, Mu, ln = t["sd"], t["Mmax"], t["ln"]
         volado = t["tipo"].startswith("volado")
-        m_izq, m_der = min(0.0, float(Mu[0])), min(0.0, float(Mu[-1]))
+        m_izq, m_der = min(0.0, float(t["Mmin"][0])), min(0.0, float(t["Mmin"][-1]))
         minimo = {"izq": False, "der": False}                      # el momento mínimo wu·ln²/24 rige en esa cara
         if cfg.momento_minimo_borde and not volado:
             wu = max(0.0, float(t["Vu"][-1] - t["Vu"][0]) / ln)
@@ -878,6 +925,18 @@ def disenar_franja(an: Analisis, ctx: Contexto, f: Franja, maciza: bool, automat
         k = _pano_en(an, *punto(apoyos[j].s0 - 0.25 if lado == "izq" else apoyos[j].s1 + 0.25))
         return ctx.modelo.panos[k].id if k >= 0 else None
     vec = {"ini": vecino(0, "izq") if primero_extremo else None, "fin": vecino(len(apoyos) - 1, "der") if ultimo_extremo else None}
+
+    # Cortes por coeficientes: un apoyo tiene continuidad si es interior o si tras él sigue losa en el mismo sentido
+    def continua(j: int) -> bool:
+        lado = "ini" if j == 0 and primero_extremo else "fin" if j == len(apoyos) - 1 and ultimo_extremo else None
+        return lado is None or _sigue_losa(an, ctx, f, vec[lado])
+    por_coef = cfg.criterio_corte == "coeficientes"
+
+    def coef(j: Optional[int], cs: Tuple[float, float]) -> Optional[float]:
+        return cs[0 if continua(j) else 1] if por_coef and j is not None else None
+    for t in tramos:
+        t["coefs"] = (coef(t["izq"], arm.COEF_INFERIOR), coef(t["der"], arm.COEF_INFERIOR))
+        t["segun_diagrama"] = cfg.cortes_diagrama
 
     # Acero inferior: corrido en toda la franja y bastón donde el tramo pide más
     r_inf = [(t, t["flexion"]["centro"]["req"] if t["flexion"]["centro"]["req"] is not None else math.inf) for t in tramos if "centro" in t["flexion"]]
@@ -940,8 +999,9 @@ def disenar_franja(an: Analisis, ctx: Contexto, f: Franja, maciza: bool, automat
             if t is None:
                 continue
             dist = (t["b"] - t["s"])[::-1] if lado == "izq" else t["s"] - t["a"]
-            Mu = t["Mu"][::-1] if lado == "izq" else t["Mu"]
-            largos[lado] = arm.largo_superior(dist, Mu, gs, t["sd"], mat, t["ln"], t["tipo"].startswith("volado"), as_sc)
+            Mu = t["Mmin"][::-1] if lado == "izq" else t["Mmin"]
+            largos[lado] = arm.largo_superior(dist, Mu, gs, t["sd"], mat, t["ln"], t["tipo"].startswith("volado"), as_sc,
+                                              coef(j, arm.COEF_SUPERIOR), cfg.cortes_diagrama)
             if extremo and largos[lado] and t["flexion"].get("der" if lado == "izq" else "izq", {}).get("minimo"):
                 # Rige el momento mínimo wu·ln²/24, que no está en el diagrama: su bastón mide ln/5 desde la cara
                 # (nunca menos que ld, que ya cumple el corte del diagrama)
@@ -1014,14 +1074,18 @@ def disenar_franja(an: Analisis, ctx: Contexto, f: Franja, maciza: bool, automat
             dc_max = max(dc_max, dc if math.isfinite(dc) else 99.0)
         cap = _capacidad(t, barras, mat)
         if fijo["largos"]:                                   # un corte hecho a mano tiene que seguir cubriendo el diagrama
-            for cara, signo in (("inf", 1.0), ("sup", -1.0)):
+            for cara, signo, Mu in (("inf", 1.0, t["Mmax"]), ("sup", -1.0, t["Mmin"])):
                 xs, ys = [q[0] for q in cap[cara]] or [t["a"]], [q[1] for q in cap[cara]] or [0.0]
-                falta = signo * t["Mu"] - np.interp(t["s"], xs, ys)
+                falta = signo * Mu - np.interp(t["s"], xs, ys)
                 i = int(np.argmax(falta))
-                if falta[i] > 0.03 * max(float(np.max(np.abs(t["Mu"]))), 1e-6):
-                    fallas.append(f"Tramo {k + 1}: φMn {float(np.interp(t['s'][i], xs, ys)):.2f} < Mu {abs(float(t['Mu'][i])):.2f} tonf·m a {t['s'][i] - t['a']:.2f} m "
+                if falta[i] > 0.03 * max(float(np.max(np.abs(t["Mmax"]))), float(np.max(np.abs(t["Mmin"]))), 1e-6):
+                    fallas.append(f"Tramo {k + 1}: φMn {float(np.interp(t['s'][i], xs, ys)):.2f} < Mu {abs(float(Mu[i])):.2f} tonf·m a {t['s'][i] - t['a']:.2f} m "
                                   f"de la cara ({'acero inferior' if signo > 0 else 'acero superior'} corto, E.060 12.10)")
                     dc_max = max(dc_max, 1.01)
+        if por_coef and not cfg.cortes_diagrama:
+            cortos = _cortes_cortos(t, superior, barras, base, bast, as_sc, mat)
+            fallas += cortos
+            dc_max = max(dc_max, 1.01) if cortos else dc_max
         cor = _corte_tramo(t, mat, maciza, fallas)
         dc_max = max([dc_max] + [q["dc"] for q in cor.values()])
         defl = _deflexion_tramo(ctx, t, superior, as_inf, base["as"], as_sc, bool(f.carga))
@@ -1034,7 +1098,7 @@ def disenar_franja(an: Analisis, ctx: Contexto, f: Franja, maciza: bool, automat
         salida_tramos.append({
             "k": k, "tipo": t["tipo"], "a": _r(t["a"], 3), "b": _r(t["b"], 3), "ln": _r(t["ln"], 3), "izq": t["izq"], "der": t["der"],
             "seccion": t["sec"].nombre, "h": t["sec"].h, "d": _r(sd.d / 100, 3), "s": _r(t["s"], 4), "Mu": _r(t["Mu"]), "Vu": _r(t["Vu"]),
-            "Mcm": _r(t["Mc"][0]), "Mcv": _r(t["Mc"][1]), "flexion": flex, "corte": cor, "deflexion": defl,
+            "Mcm": _r(t["Mc"][0]), "Mcv": _r(t["Mc"][1]), **({"env": {q: _r(v) for q, v in t["env"].items()}} if "env" in t else {}), "flexion": flex, "corte": cor, "deflexion": defl,
             "capacidad": cap, "capacidad_corte": _capacidad_corte(t, cor),
             "costuras": 0 if maciza or t["tipo"].startswith("volado") else sum(1 for q in LUZ_COSTURA if t["ln"] >= q)})
     if nervios > 1 and no_alcanza:
@@ -1080,6 +1144,42 @@ def _unir_tramos_cortos(barras: List[Dict[str, Any]], tramos: List[Dict[str, Any
             barras.remove(b)
 
 
+def _cortes_cortos(t: Dict[str, Any], superior: List[Dict[str, Any]], barras: List[Dict[str, Any]], base: arm.Acero,
+                   bast: Optional[Dict[str, Any]], as_sc: float, mat: Material) -> List[str]:
+    """Cortes por coeficientes sin alargar: los bastones que terminan donde el acero que queda no cubre el diagrama con
+    que se diseña (la envolvente, si hay alternancia). Un 3 % del mayor momento del tramo se acepta."""
+    s, sd, k = t["s"], t["sd"], t["k"] + 1
+    tol = 0.03 * max(float(np.max(np.abs(t["Mmax"]))), float(np.max(np.abs(t["Mmin"]))))
+    out: List[str] = []
+
+    def revisar(cara: str, falta: np.ndarray, cap: float) -> None:
+        i = int(np.argmax(falta))
+        if falta[i] > cap + tol:
+            out.append(f"Tramo {k}: bastón {cara} corto, Mu {falta[i]:.2f} > φMn {cap:.2f} tonf·m a {min(s[i] - t['a'], t['b'] - s[i]):.2f} m de la cara (E.060 12.10)")
+    # Cada mitad del tramo, con los bastones de su apoyo (o la barra que los une en un tramo corto)
+    for lado, j in (("izq", t["izq"]), ("der", t["der"])):
+        if j is None:
+            continue
+        dist = s - t["a"] if lado == "izq" else t["b"] - s
+        medio = dist <= t["ln"] / 2 + 1e-9 if t["izq"] is not None and t["der"] is not None else dist >= 0
+        grupos = superior[j]["grupos"]
+        for g in range(len(grupos)):
+            fuera = medio.copy()
+            for b in barras:
+                if b["cara"] == "sup" and not b.get("corrido") and b["orden"] == g:
+                    fuera &= (s < b["x0"] - 1e-6) | (s > b["x1"] + 1e-6)
+            revisar("superior", np.where(fuera, -t["Mmin"], -np.inf), phi_mn(as_sc + sum(q["as"] for q in grupos[:g]), sd, mat, False))
+    if bast:
+        revisar("inferior", np.where((s < bast["x0"] - 1e-6) | (s > bast["x1"] + 1e-6), t["Mmax"], -np.inf), phi_mn(base["as"], sd, mat, True))
+    return list(dict.fromkeys(out))
+
+
+def _envolvente(cfg: ConfiguracionLosas, Mcm: np.ndarray, Mcv: np.ndarray, Vcm: np.ndarray, Vcv: np.ndarray) -> Dict[str, np.ndarray]:
+    """Máximos y mínimos últimos de los casos de carga viva (filas de ``Mcv`` y ``Vcv``), con la muerta en todos."""
+    M, V = cfg.f_cm * Mcm + cfg.f_cv * Mcv, cfg.f_cm * Vcm + cfg.f_cv * Vcv
+    return {"Mmax": M.max(axis=0), "Mmin": M.min(axis=0), "Vmax": V.max(axis=0), "Vmin": V.min(axis=0)}
+
+
 def _capacidad(t: Dict[str, Any], barras: List[Dict[str, Any]], mat: Material) -> Dict[str, List[List[float]]]:
     """φMn del acero presente a lo largo del tramo, por cara, como en vigas: cada barra aporta en proporción a lo que
     lleva desarrollado desde su extremo (lineal en ld, o en ldg si termina en gancho). Polilínea [x, φMn]."""
@@ -1088,7 +1188,7 @@ def _capacidad(t: Dict[str, Any], barras: List[Dict[str, Any]], mat: Material) -
 
 def _corte_tramo(t: Dict[str, Any], mat: Material, maciza: bool, fallas: List[str]) -> Dict[str, Any]:
     """Vu a d de cada cara contra φVc; en la aligerada, el ensanche que haga falta y hasta dónde (ladrillos enteros)."""
-    sd, s, Vu = t["sd"], t["s"], np.abs(t["Vu"])
+    sd, s, Vu = t["sd"], t["s"], t["Vabs"]
     d = sd.d / 100
     out: Dict[str, Any] = {}
     for lado in ("izq", "der"):
@@ -1127,12 +1227,19 @@ def _capacidad_corte(t: Dict[str, Any], cor: Dict[str, Any]) -> List[List[float]
 
 def _deflexion_tramo(ctx: Contexto, t: Dict[str, Any], superior: List[Dict[str, Any]], as_inf: float, as_corrido: float,
                      as_sup_corrido: float, bajo_tabique: bool = False) -> Dict[str, Any]:
+    """La deflexión del tramo; con alternancia, la del caso de carga viva más desfavorable (cada caso con sus propios
+    momentos: los de la envolvente no ocurren a la vez)."""
+    casos = [np.stack([t["Mc"][0], q]) for q in t["Mviva"]] if "Mviva" in t else [t["Mc"]]
+    return max((_deflexion_caso(ctx, t, Mc, superior, as_inf, as_corrido, as_sup_corrido, bajo_tabique) for Mc in casos), key=lambda r: r["dc"])
+
+
+def _deflexion_caso(ctx: Contexto, t: Dict[str, Any], Mc: np.ndarray, superior: List[Dict[str, Any]], as_inf: float, as_corrido: float,
+                    as_sup_corrido: float, bajo_tabique: bool) -> Dict[str, Any]:
     """Como en vigas: momentos de servicio por caso en las caras y en el máximo positivo, Icr de cada sección con su acero.
     La vigueta bajo un tabique soporta un elemento que se daña con la deflexión: l/480 (Tabla 9.2), sea cual sea la
     opción del proyecto."""
     cfg, mat, sd = ctx.cfg, ctx.mat, t["sd"]
     volado = "der" if t["tipo"] == "volado_izq" else "izq" if t["tipo"] == "volado_der" else None
-    Mc = t["Mc"]
     kmax = int(np.argmax(Mc[0] + Mc[1]))
     m = [[max(0.0, -float(q[0])), max(0.0, -float(q[-1])), max(0.0, float(q[kmax]))] for q in Mc]
     ig = sd.bruta()[2]
@@ -1198,19 +1305,26 @@ def _fuerzas_chatas(an: Analisis, ctx: Contexto) -> List[Dict[str, Any]]:
         D = np.stack([md.dofs_barra[q] for q in qs])
         t = L[:, None] * np.array([0.0, 0.5, 1.0])
         res: Dict[str, Dict[str, Any]] = {"M": {}, "V": {}}
-        for caso in CASOS:
-            w = md.vigas[ch.k].q.get(caso, 0.0)
-            F = np.einsum("nij,nj->ni", K, an.u[caso][D]) - w * fq          # fuerzas de los nudos sobre cada tramo
+
+        def diagramas(u: np.ndarray, w: float) -> Tuple[np.ndarray, np.ndarray]:
+            F = np.einsum("nij,nj->ni", K, u[D]) - w * fq                   # fuerzas de los nudos sobre cada tramo
             Mi, dM = -(cx * F[:, 1] + cy * F[:, 2]), F[:, 0]                # momento y dM/ds al inicio del tramo
-            res["M"][caso] = _r((Mi[:, None] + dM[:, None] * t - w * t * t / 2).ravel())
-            res["V"][caso] = _r((w * t - dM[:, None]).ravel())
+            return (Mi[:, None] + dM[:, None] * t - w * t * t / 2).ravel(), (w * t - dM[:, None]).ravel()
+        por_caso = {c: diagramas(an.u[c], md.vigas[ch.k].q.get(c, 0.0)) for c in CASOS}
+        for caso, (Mch, Vch) in por_caso.items():
+            res["M"][caso], res["V"][caso] = _r(Mch), _r(Vch)
+        env: Optional[Dict[str, np.ndarray]] = None
+        if an.viva is not None:                     # las chatas de la app no llevan carga viva propia
+            partes = [diagramas(an.viva.u[:, k], 0.0) for k in range(an.viva.u.shape[1])]
+            env = _envolvente(ctx.cfg, por_caso["CM"][0], an.viva.C @ np.stack([q[0] for q in partes]),
+                              por_caso["CM"][1], an.viva.C @ np.stack([q[1] for q in partes]))
         s = np.hypot(*(m.nodos[nb[:, 0]] - p0).T)[:, None] + t
         # Diseño de consulta (solo la vista «Armado»: ni memoria ni plano), con los diagramas sin redondear
         Ms = {c: np.asarray(res["M"][c]) for c in CASOS}
         Vs = {c: np.asarray(res["V"][c]) for c in CASOS}
         en_x = abs(ch.huella.b[0] - ch.huella.a[0]) >= abs(ch.huella.b[1] - ch.huella.a[1])
         dz = dis_chata.disenar(s.ravel(), Ms, Vs, ch.caras, largo, ch.huella.ancho, ch.huella.h, ctx.mat,
-                               ctx.cfg.f_cm, ctx.cfg.f_cv, ctx.cfg.sistema_x if en_x else ctx.cfg.sistema_y)
+                               ctx.cfg.f_cm, ctx.cfg.f_cv, ctx.cfg.sistema_x if en_x else ctx.cfg.sistema_y, env)
         out.append({"id": ch.id, "a": _r(m.nodos[nb[0, 0]], 3), "b": _r(m.nodos[nb[-1, 1]], 3), "caras": _r(ch.caras, 3),
                     "s": _r(s.ravel()), **res, "diseno": dz})
     return out
@@ -1297,6 +1411,9 @@ def verificar(ctx: Contexto, campos: bool = True) -> Dict[str, Any]:
         "apoyos": [{"id": ln.id, "tipo": ln.tipo, "a": _r(ln.a, 3), "b": _r(ln.b, 3), "ancho": _r(ln.ancho, 3)} for ln in an.lineas],
         "temperatura": _temperatura(ctx, [q for q in an.secciones if q.aligerada]), "chatas": _fuerzas_chatas(an, ctx),
         "elementos": len(an.malla.elems), "nudos": len(an.malla.nodos), "tiempo_s": round(time.perf_counter() - t0, 3)}
+    if an.viva is not None:
+        q = an.viva.alternancia
+        out["alternancia"] = {"casos": [{"nombre": c.nombre, "panos": [ctx.modelo.panos[i].id for i in c.cargados]} for c in q.casos]}
     if campos:
         out["campos"] = _campos(an, ctx)
     return out

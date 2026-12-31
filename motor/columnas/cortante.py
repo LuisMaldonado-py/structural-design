@@ -8,7 +8,8 @@ Cortante de diseño (por combinación y dirección):
 El cortante en X (Vx) va con el momento My, por lo que se usa el diagrama P-My.
 
 Resistencia (Art. 11.3): cada dirección se verifica sobre un rectángulo principal
-y uno secundario (T y L), con d = 0.8·largo y Nu repartida según el área.
+y uno secundario (T y L), con d hasta la barra más alejada (0.8·D en la circular) y Nu
+repartida según el área.
 """
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ from .config import FACTORES_PHI, OpcionesDiseno
 from .estribos import ElementoTransversal, av_por_rectangulo
 from .materiales import Materiales
 from .secciones import RectCorte, Seccion
+
+FY_CORTE_MAX = 4200.0       # kgf/cm², fy del refuerzo por cortante (E.060 11.5.2)
 
 
 @dataclass
@@ -101,7 +104,7 @@ def vc(fc: float, Nu: float, Ag: float, bw: float, d: float) -> float:
 
 def cortante_diseno(combos: list[Combinacion], direccion: str, hn: float, op: OpcionesDiseno,
                     m_capacidad) -> tuple[list[FilaCapacidad], float, float]:
-    """m_capacidad(P) -> momento máximo (nominal o probable) del diagrama asociado a la dirección.
+    """m_capacidad(P) -> momento máximo (nominal o probable) del diagrama asociado a la dirección (eje local).
 
     Mpr (21.6.5.1) o Mn (21.4.3) de cada combinación: el del diagrama a su propio Pu (criterio de Luis, como su hoja), el
     mayor de los dos sentidos.
@@ -120,7 +123,7 @@ def cortante_diseno(combos: list[Combinacion], direccion: str, hn: float, op: Op
             Vud = min(Vn, V25)
             if op.vud_muros_no_menor_vu:
                 Vud = max(Vud, Vu)
-        filas.append(FilaCapacidad(c.nombre, c.Pu, Mn, Vn, c.V, c.V25, Vud))
+        filas.append(FilaCapacidad(c.etiqueta, c.Pu, Mn, Vn, c.V, c.V25, Vud))
     gob = max(filas, key=lambda f: f.Vud)
     return filas, gob.Vud, gob.Pu
 
@@ -135,11 +138,13 @@ def gobernante(filas: list[FilaCapacidad], sec: Seccion, mat: Materiales, elemen
     gobierna la de mayor Vud, aunque el D/C de cada fila se informa igual.
     """
     mejor: tuple[FilaCapacidad, list[AporteRect]] | None = None
+    # Los rectángulos y sus ramas no dependen de Pu: se cuentan una vez para todas las combinaciones
+    corte = (sec.rects_corte(direccion), av_por_rectangulo(sec, elementos, direccion)) if filas else None
     for f in filas:
-        aportes = resistencia(sec, mat, elementos, direccion, f.Pu, s, op)
+        aportes = resistencia(sec, mat, elementos, direccion, f.Pu, s, op, corte)
         usados = aportes if op.aporte_secundario else aportes[:1]
         f.phiVn = sum(a.phiVn for a in usados)
-        f.dc = f.Vud / f.phiVn if f.phiVn > 0 else math.inf
+        f.dc = f.Vud / f.phiVn if f.phiVn > 0 else (math.inf if f.Vud > 1e-9 else 0.0)
         clave = (f.dc, f.Vud) if op.corte_por_dc else (f.Vud, 0.0)
         if mejor is None or clave > ((mejor[0].dc, mejor[0].Vud) if op.corte_por_dc else (mejor[0].Vud, 0.0)):
             mejor = (f, aportes)
@@ -149,10 +154,11 @@ def gobernante(filas: list[FilaCapacidad], sec: Seccion, mat: Materiales, elemen
 
 
 def resistencia(sec: Seccion, mat: Materiales, elementos: list[ElementoTransversal],
-                direccion: str, Pu: float, s: float, op: OpcionesDiseno) -> list[AporteRect]:
+                direccion: str, Pu: float, s: float, op: OpcionesDiseno,
+                corte: tuple[list[RectCorte], list[float]] | None = None) -> list[AporteRect]:
+    """``corte``: rectángulos resistentes y su área de ramas, si ya se contaron."""
     phi = FACTORES_PHI[op.norma_cortante].cortante
-    rects: list[RectCorte] = sec.rects_corte(direccion)
-    av = av_por_rectangulo(sec, elementos, direccion)
+    rects, av = corte or (sec.rects_corte(direccion), av_por_rectangulo(sec, elementos, direccion))
     unico = len(rects) == 1
     out = []
     for r, a in zip(rects, av):
@@ -160,7 +166,7 @@ def resistencia(sec: Seccion, mat: Materiales, elementos: list[ElementoTransvers
         Nu = Pu if unico else Pu * r.area / sec.ag
         bw, d = r.bw, r.d
         Vc = vc(mat.fc, Nu * 1000, Ag, bw, d) / 1000
-        Vs = a * mat.fyh * d / s / 1000
+        Vs = a * min(mat.fyh, FY_CORTE_MAX) * d / s / 1000
         Vs_max = 2.1 * math.sqrt(mat.fc) * bw * d / 1000
         out.append(AporteRect(r.rol, bw, d, Nu, Ag, Vc, a, Vs, Vs_max, phi))
     return out

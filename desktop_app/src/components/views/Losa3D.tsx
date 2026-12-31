@@ -7,11 +7,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as THREE from "three";
 import { useShallow } from "zustand/react/shallow";
 import {
-  aplicarRealista, crearVisor, DIRECCION_ETABS, encuadrar, fijarCaja, fijarLuz, grupoArmado, leerOrtografica, liberar, OPACIDAD_TRANSPARENTE,
-  paletaEfectiva, prismasPlanta, sueloGrillado, verInterior, type Paleta, type Visor3D,
+  crearVisor, DIRECCION_ETABS, encuadrar, fijarCaja, grupoArmado, leerOrtografica, liberar, OPACIDAD_TRANSPARENTE,
+  paletaEfectiva, prismasPlanta, verInterior, type Paleta, type Visor3D,
 } from "../../lib/escena3d";
 import { piso3D, type TipoSolidoPiso } from "../../lib/losaPiso3d";
 import { reglaMuroAlb } from "../../lib/sistemaProyecto";
+import { LARGO_CABEZA } from "../../lib/albanileria3d";
+import { aplicarRealista, fijarAmbiente, mallaTecho, type Material3D } from "../../lib/realista3d";
 import { texturaLadrillo, uvMundo } from "../../lib/texturas3d";
 import { useAlbanileriaStore } from "../../store/useAlbanileriaStore";
 import { useBeamStore } from "../../store/useBeamStore";
@@ -28,7 +30,7 @@ const VER_DEFECTO: Ver3D = { acero: true, trsp: true, realista: false };
 const leerVer = (): Ver3D => { try { return { ...VER_DEFECTO, ...JSON.parse(localStorage.getItem(CLAVE_VER) ?? "{}") }; } catch { return VER_DEFECTO; } };
 
 /** Color, opacidad translúcida y material realista de cada sólido, los mismos del 3D del edificio. */
-const ESTILO: Record<TipoSolidoPiso, (pal: Paleta) => { color: number; opacidad: number; mat3d: "concreto" | "losa" | "ladrillo" }> = {
+const ESTILO: Record<TipoSolidoPiso, (pal: Paleta) => { color: number; opacidad: number; mat3d: Material3D }> = {
   losa: (pal) => ({ color: pal.losa, opacidad: OPACIDAD_TRANSPARENTE.losa, mat3d: "losa" }),
   viga: (pal) => ({ color: pal.viga, opacidad: OPACIDAD_TRANSPARENTE.viga, mat3d: "concreto" }),
   columna: (pal) => ({ color: pal.columna, opacidad: OPACIDAD_TRANSPARENTE.columna, mat3d: "concreto" }),
@@ -101,9 +103,8 @@ export function Losa3D({ nivel, cinta }: { nivel: string; cinta?: ReactNode }) {
     const v = visor.current;
     if (!v || !datos) return;
     const pal = paletaEfectiva(tema, paletaColores, coloresPersonal);
-    v.scene.background = new THREE.Color(pal.fondo);
     [modelo, suelo].forEach((q) => { if (q.current) { v.scene.remove(q.current); liberar(q.current); q.current = null; } });
-    const aniso = Math.min(8, v.renderer.capabilities.getMaxAnisotropy());
+    const aniso = Math.min(realista ? 16 : 8, v.renderer.capabilities.getMaxAnisotropy());
     const g = new THREE.Group();
     // Una malla por tipo de sólido: las viguetas de todo el piso se dibujan de una vez
     (Object.keys(ESTILO) as TipoSolidoPiso[]).forEach((tipo) => {
@@ -116,22 +117,24 @@ export function Losa3D({ nivel, cinta }: { nivel: string; cinta?: ReactNode }) {
         const mat = obj.material as THREE.MeshLambertMaterial;
         obj.updateMatrix();
         uvMundo(obj.geometry, obj.matrix);
-        mat.map = texturaLadrillo(realista ? "realista" : "app", 0.14, hilada, aniso);
+        mat.map = texturaLadrillo(realista ? "realista" : "app", LARGO_CABEZA, hilada, aniso);
         mat.emissive.setHex(est.color);
         mat.emissiveIntensity = 0.3;
         mat.emissiveMap = mat.map;
       }
       g.add(obj);
     });
+    const techo = realista ? mallaTecho(datos.techo, aniso) : null;
+    if (techo) g.add(techo);
     if (realista) aplicarRealista(g, aniso);
     if (ver.acero && datos.barras.length) g.add(grupoArmado(datos.barras, undefined, realista));
     setDiametros(ver.acero && !realista ? diametrosALaVista(datos.barras) : []);
-    fijarLuz(v.luces, realista);
     v.scene.add(g);
     modelo.current = g;
     const box = new THREE.Box3().setFromObject(g);
-    if (!box.isEmpty()) { suelo.current = sueloGrillado(box, tema); v.scene.add(suelo.current); }
-    verInterior(g, !!caja);
+    suelo.current = fijarAmbiente(v, g, { realista, tema, fondo: pal.fondo });
+    if (suelo.current) v.scene.add(suelo.current);
+    verInterior(g, caja ? v.caja.planos : null);
     if (encuadrado.current !== nivel && !box.isEmpty()) {
       const el = host.current;
       if (el && el.clientWidth > 2 && el.clientHeight > 2) {

@@ -70,9 +70,8 @@ const rot = (tex: string, unidad?: string, texto?: string): ReactNode => <><Sim 
 const cab2 = (tex: string, unidad?: string): ReactNode => <><Sim f={tex} />{unidad && <><br />({unidad})</>}</>;
 
 // ---------------------------------------------------------------- tabla genérica: un modelo, dos tintas
-/** `izq`: texto a la izquierda (en el encabezado, columna de texto); `num`: número aunque no sea un texto simple;
- *  `centro`: texto centrado (tabla vertical, como las celdas de la solera que abarcan el muro). */
-interface Celda { c: ReactNode; span?: number; izq?: boolean; num?: boolean; centro?: boolean; muro?: string }
+/** `izq`: lo que abarca varias columnas, a la izquierda. */
+interface Celda { c: ReactNode; span?: number; izq?: boolean; muro?: string }
 interface Fila { id?: string; seccion?: boolean; celdas: Celda[] }
 /** `grupos`: columnas donde empieza un grupo; `compacta`: letra menor en la memoria (tabla muy ancha). */
 interface Modelo { cab: Celda[][]; filas: Fila[]; grupos: number[]; compacta?: boolean }
@@ -80,15 +79,9 @@ const c = (x: ReactNode, extra?: Partial<Celda>): Celda => ({ c: x, ...extra });
 
 const SEL = "bg-[var(--sb-select-ui)]";
 const FIJA = "sticky left-0 z-[1] bg-inherit";
-/** Un valor numérico (o «–» de uno que no aplica): va a la derecha, como en las tablas de columnas. */
-const NUMERO = /^[-−]?\d*\.?\d+(\s?%)?$|^[-–—]$/;
-const esNumero = (q: Celda): boolean => q.num ?? (typeof q.c === "number" || (typeof q.c === "string" && NUMERO.test(q.c)));
-/** Alineación en el panel: la primera columna y el texto a la izquierda, los números a la derecha y lo que abarca varias
- *  columnas (un muro, un grupo) centrado sobre ellas, como el texto con `centro`. En el encabezado, a la derecha salvo
- *  las columnas de texto. */
-const alineacion = (q: Celda, j: number, cabecera: boolean): string =>
-  ((q.span ?? 1) > 1 && !q.izq) || (q.centro && j > 0 && !esNumero(q)) ? "text-center"
-    : q.izq || j === 0 ? "text-left" : cabecera || esNumero(q) ? "text-right" : "text-left";
+/** Alineación en el panel: la primera columna a la izquierda y las demás centradas bajo su título, como en columnas. */
+const alineacion = (q: Celda, j: number): string =>
+  (q.span ?? 1) > 1 ? (q.izq ? "text-left" : "text-center") : j === 0 ? "text-left" : "text-center";
 
 /** «Cumple» en tinta normal y «No cumple» en rojo, como las verificaciones de columnas; en la memoria, en negrita. */
 function estado(ok: boolean, memoria: boolean | undefined, si = "Cumple", no = "No cumple"): ReactNode {
@@ -127,14 +120,14 @@ function TablaHoja({ m, titulo, total }: { m: Modelo; titulo?: string; total: nu
 }
 
 /** La tabla en el panel, con el formato de las de columnas (Th/Td de ColumnaView): letra de la app con cifras tabulares,
- *  encabezado tenue, números a la derecha y texto a la izquierda. La primera columna queda fija al desplazar a lo ancho y
+ *  encabezado tenue, la primera columna a la izquierda y las demás centradas. La primera columna queda fija al desplazar a lo ancho y
  *  los pies de una fila entera también (siguen a la vista). */
 function TablaPanel({ m, titulo, activo, alElegir }: { m: Modelo; titulo?: string } & Eleccion) {
   const borde = (j: number) => (j > 0 && m.grupos.includes(j) ? "border-l-2 border-l-[var(--sb-border-strong)]" : "");
   return (
     <div className="sb-tabla-alb sb-scroll max-w-full overflow-x-auto">
       {titulo && <div className="pb-1 text-[10.5px] font-semibold">{titulo}</div>}
-      <table className="border-collapse whitespace-nowrap text-[10.5px] tabular-nums">
+      <table className="min-w-full border-collapse whitespace-nowrap text-[10.5px] tabular-nums">
         <thead className="text-[var(--sb-text-dim)]">
           {m.cab.map((fila, i) => {
             let j = 0;
@@ -145,7 +138,7 @@ function TablaPanel({ m, titulo, activo, alElegir }: { m: Modelo; titulo?: strin
                   j += q.span ?? 1;
                   return (
                     <th key={k} colSpan={q.span} onClick={elegible ? () => alElegir!(q.muro!) : undefined}
-                        className={`px-1.5 py-[2px] align-middle font-normal ${alineacion(q, j0, true)} ${j0 === 0 && (q.span ?? 1) === 1 ? FIJA : ""} ${borde(j0)} ${q.muro && q.muro === activo ? SEL : ""} ${elegible ? "cursor-pointer hover:bg-[var(--sb-hover-ui)]" : ""}`}>
+                        className={`px-1.5 py-[2px] align-middle font-normal ${alineacion(q, j0)} ${j0 === 0 && (q.span ?? 1) === 1 ? FIJA : ""} ${borde(j0)} ${q.muro && q.muro === activo ? SEL : ""} ${elegible ? "cursor-pointer hover:bg-[var(--sb-hover-ui)]" : ""}`}>
                       {q.c}
                     </th>
                   );
@@ -165,7 +158,7 @@ function TablaPanel({ m, titulo, activo, alElegir }: { m: Modelo; titulo?: strin
                   const j0 = j, fila = (q.span ?? 1) > 1 && q.izq;
                   j += q.span ?? 1;
                   return (
-                    <td key={k} colSpan={q.span} className={`px-1.5 py-[2px] ${alineacion(q, j0, false)} ${j0 === 0 && (q.span ?? 1) === 1 ? FIJA : ""} ${borde(j0)} ${q.muro && q.muro === activo ? SEL : ""}`}>
+                    <td key={k} colSpan={q.span} className={`px-1.5 py-[2px] ${alineacion(q, j0)} ${j0 === 0 && (q.span ?? 1) === 1 ? FIJA : ""} ${borde(j0)} ${q.muro && q.muro === activo ? SEL : ""}`}>
                       {fila ? <span className="sticky left-1.5 inline-block">{q.c}</span> : q.c}
                     </td>
                   );
@@ -246,7 +239,7 @@ function modeloMuros(res: ResultadoAlbanileria, nivel: string, direccion: "X" | 
   grupos.reduce((j, g) => { inicios.push(j); return j + g.cols.length; }, 0);
   const filas: Fila[] = muros.map((m) => ({
     id: esAlbanileria(m) ? m.id : undefined,
-    celdas: cols.map((q) => c(esAlbanileria(m) || q.concreto ? q.v(m) : "", { num: !q.texto })),
+    celdas: cols.map((q) => c(esAlbanileria(m) || q.concreto ? q.v(m) : "")),
   }));
   const rs = res.resistencia.find((q) => q.nivel === nivel && q.direccion === direccion);
   if (rs) {
@@ -294,7 +287,7 @@ function modeloConfinamiento(muros: MuroAlb[], alClasificar?: AlClasificar): Mod
   // Tabla vertical: cada columna es una columna de confinamiento; sus números a la derecha y sus textos (encabezado,
   // armado, estribos) centrados, como los de la solera que abarcan el muro
   const deColumna = (r: ReactNode, v: (q: ColumnaAlb, m: MuroAlb) => ReactNode): Fila =>
-    ({ celdas: [c(r), ...muros.flatMap((m) => m.columnas.map((q) => c(v(q, m), { muro: m.id, centro: true })))] });
+    ({ celdas: [c(r), ...muros.flatMap((m) => m.columnas.map((q) => c(v(q, m), { muro: m.id })))] });
   const seccion = (t: string): Fila => ({ seccion: true, celdas: [c(<b>{t}</b>, { span: total, izq: true })] });
   const conTransversal = muros.some((m) => m.columnas.some((q) => q.Pt > 0)), modeladas = muros.some((m) => m.columnas.some((q) => q.modelada && q.nombre));
   const inicios: number[] = [];
@@ -303,10 +296,10 @@ function modeloConfinamiento(muros: MuroAlb[], alClasificar?: AlClasificar): Mod
     grupos: inicios,
     cab: [
       [c("Muro"), ...muros.map((m) => c(<b>{m.label}</b>, { span: m.columnas.length, muro: m.id }))],
-      [c("Columna"), ...muros.flatMap((m) => m.columnas.map((_q, i) => c(`C${i + 1}`, { muro: m.id, centro: true })))],
-      [c("Tipo"), ...muros.flatMap((m) => m.columnas.map((q) => c(<b>{q.tipo}</b>, { muro: m.id, centro: true })))],
-      [c("Ubicación"), ...muros.flatMap((m) => m.columnas.map((q) => c(q.extrema ? "Extrema" : "Interna", { muro: m.id, centro: true })))],
-      [c("Clase"), ...muros.flatMap((m) => m.columnas.map((q) => c(clase(q, alClasificar), { muro: m.id, centro: true })))],
+      [c("Columna"), ...muros.flatMap((m) => m.columnas.map((_q, i) => c(`C${i + 1}`, { muro: m.id })))],
+      [c("Tipo"), ...muros.flatMap((m) => m.columnas.map((q) => c(<b>{q.tipo}</b>, { muro: m.id })))],
+      [c("Ubicación"), ...muros.flatMap((m) => m.columnas.map((q) => c(q.extrema ? "Extrema" : "Interna", { muro: m.id })))],
+      [c("Clase"), ...muros.flatMap((m) => m.columnas.map((q) => c(clase(q, alClasificar), { muro: m.id })))],
     ],
     filas: [
       seccion("Fuerzas internas"),
@@ -421,14 +414,14 @@ export function TablaDensidadAlb({ res, memoria, tabla, nivel, direccion }: Comu
   }), [res, nivel, direccion, memoria, d.limite]);
   const parametros: Modelo = useMemo(() => ({
     grupos: [], cab: [[c(<Sim f="N" />), c(<Sim f="Z" />), c(<Sim f="U" />), c(<Sim f="S" />), c(<Sim f="Z\,U\,S\,N/56" />)]],
-    filas: [{ celdas: [c(d.N), c(fmt2(d.Z)), c(fmt2(d.U)), c(fmt2(d.S)), c(<b>{porc(d.limite)}</b>, { num: true })] }],
+    filas: [{ celdas: [c(d.N), c(fmt2(d.Z)), c(fmt2(d.U)), c(fmt2(d.S)), c(<b>{porc(d.limite)}</b>)] }],
   }), [d]);
   if (!tablas.length) return <Vacia memoria={memoria}>Sin muros portantes para la densidad.</Vacia>;
   const rotulo = (i: number, t: string): string => (memoria && tabla ? `Tabla ${tabla + i}. ${t}` : t);
   return (
     <div className={memoria ? "" : "flex flex-col gap-2"}>
       <Tabla m={parametros} memoria={memoria} titulo={rotulo(0, "Densidad mínima de muros reforzados")} />
-      <div className={memoria ? "flex flex-wrap items-start justify-center gap-x-10" : "flex flex-wrap items-start gap-x-4 gap-y-2"}>
+      <div className={memoria ? "flex flex-wrap items-start justify-center gap-x-10" : "flex flex-wrap items-start gap-x-4 gap-y-2 [&>*]:flex-1"}>
         {tablas.map((q, i) => <Tabla key={i} m={q.modelo} memoria={memoria} titulo={rotulo(i + 1, q.titulo)} />)}
       </div>
     </div>
@@ -446,7 +439,7 @@ export function TablaResistenciaAlb({ res, memoria, titulo, nivel, direccion }: 
     grupos: [],
     cab: [[c("Piso"), ...(direccion ? [] : [c("Dirección", { izq: true })]), c(cab2("\\textstyle\\sum V_m", "tonf")), c(cab2("V_E", "tonf")), c(cab2("\\textstyle\\sum V_m / V_E")), c("", { izq: true })]],
     filas: res.resistencia.filter((f) => (!nivel || f.nivel === nivel) && (!direccion || f.direccion === direccion)).sort((a, b) => pisoDe(res, a.nivel) - pisoDe(res, b.nivel) || a.direccion.localeCompare(b.direccion)).map((f) => ({
-      celdas: [c(nombrePiso(pisoDe(res, f.nivel))), ...(direccion ? [] : [c(f.direccion, { num: false })]), c(fmt2(f.suma_Vm)), c(fmt2(f.VE)), c(f.VE > 0 ? fmt2(f.suma_Vm / f.VE) : "—"),
+      celdas: [c(nombrePiso(pisoDe(res, f.nivel))), ...(direccion ? [] : [c(f.direccion)]), c(fmt2(f.suma_Vm)), c(fmt2(f.VE)), c(f.VE > 0 ? fmt2(f.suma_Vm / f.VE) : "—"),
         c(<>{estado(f.cumple, memoria)}{f.elastico && " · elástico"}</>)],
     })),
   }), [res, memoria, nivel, direccion]);
@@ -486,7 +479,7 @@ export function TablaTiposAlb({ res, memoria, tabla, apiladas, nivel, direccion 
   if (!columnas.filas.length && !soleras.filas.length) return <Vacia memoria={memoria}>Sin columnas de confinamiento ni soleras.</Vacia>;
   const rotulo = (i: number, t: string): string => (memoria && tabla ? `Tabla ${tabla + i}. ${t}` : t);
   return (
-    <div className={memoria ? "flex flex-wrap items-start justify-center gap-x-10" : apiladas ? "flex flex-col gap-2" : "flex flex-wrap items-start gap-x-4 gap-y-2"}>
+    <div className={memoria ? "flex flex-wrap items-start justify-center gap-x-10" : apiladas ? "flex flex-col gap-2" : "flex flex-wrap items-start gap-x-4 gap-y-2 [&>*]:flex-1"}>
       {columnas.filas.length > 0 && <Tabla m={columnas} memoria={memoria} titulo={rotulo(0, "Columnas de confinamiento")} />}
       {soleras.filas.length > 0 && <Tabla m={soleras} memoria={memoria} titulo={rotulo(columnas.filas.length ? 1 : 0, "Vigas soleras")} />}
     </div>

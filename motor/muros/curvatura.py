@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy.optimize import brentq
@@ -103,6 +103,17 @@ class MomentoCurvatura:
         N, M2, M3, eb, _ = self._partes(u, eps0, phi)
         return N, M2, M3, eb
 
+    def _axial(self, u: np.ndarray, phi: float) -> Callable[[float], float]:
+        """N (kgf) en función de ε0, para buscar el equilibrio: la suma de ``_partes`` sin momentos ni desglose."""
+        dc, db = phi * (self.fx * u[0] + self.fy_ * u[1]), phi * (self.bx * u[0] + self.by * u[1])
+
+        def N(eps0: float) -> float:
+            eb = eps0 + db
+            Fs = self.mat.acero.esfuerzo(eb) * self.bA
+            Fd = self.mat.concreto.esfuerzo(eb) * self.bA if self.desc else np.zeros_like(Fs)
+            return float((self.mat.concreto.esfuerzo(eps0 + dc) * self.fa).sum() + (Fs - Fd).sum())
+        return N
+
     def _partes(self, u: np.ndarray, eps0: float, phi: float) -> Tuple[float, float, float, np.ndarray, Tuple[float, float, float]]:
         """N, M2, M3 (kgf, kgf·cm, respecto del centroide), deformación de las barras y (Cc neta, Cs, Ts)."""
         ec = eps0 + phi * (self.fx * u[0] + self.fy_ * u[1])
@@ -137,7 +148,8 @@ class MomentoCurvatura:
         equilibrios. SAP toma el que conserva la deformación anterior del centroide, si lo hay; si no, el más cercano a la
         posición anterior del eje neutro (282 de las 283 filas con εc ≤ 0.03 de 30 tablas suyas). None si no hay equilibrio.
         """
-        f = lambda e0: self._fuerzas(u, e0, phi)[0] - P   # noqa: E731
+        N = self._axial(u, phi)
+        f = lambda e0: N(e0) - P   # noqa: E731
 
         def cruce(ref: float, paso: float, tope: float) -> Optional[float]:
             """Primer cambio de signo alrededor de `ref`, abriendo la búsqueda hasta `tope`."""

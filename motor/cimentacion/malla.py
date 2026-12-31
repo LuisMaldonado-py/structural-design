@@ -9,7 +9,7 @@ el tamaño pedido. Así las secciones de diseño caen sobre líneas de malla y l
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -123,12 +123,19 @@ class ComponenteFEM:
     area_viga_nodo: np.ndarray = field(default_factory=lambda: np.zeros(0))   # m², Σ b·L/2 de las barras fuera de zapatas
 
 
-def _lineas(valores: List[float], lo: float, hi: float, tam: float) -> List[float]:
-    vs = sorted(v for v in valores if lo - TOL <= v <= hi + TOL)
+SEP_LINEAS = 0.01        # m, entre líneas de la malla: más juntas, la rigidez de esa franja (1/a³) le quita cifras al sistema
+
+
+def _lineas(bordes: List[float], valores: List[float], auxiliares: Sequence[float], lo: float, hi: float, tam: float) -> List[float]:
+    """Líneas de la malla, por prioridad: ``bordes`` de las zapatas (en su sitio), ``valores`` (caras de columnas y placas,
+    nudos con carga y ejes de viga) y ``auxiliares`` (a d y d/2 de las caras). Una a menos de 1 cm de otra anterior se
+    queda con ella; las caras se llevan a su línea (``_a_las_lineas``)."""
     uni: List[float] = []
-    for v in vs:
-        if not uni or v - uni[-1] > 0.01:
-            uni.append(v)
+    for vs, sep in ((bordes, 1e-3), (valores, SEP_LINEAS), (auxiliares, SEP_LINEAS)):
+        for v in vs:
+            if lo - TOL <= v <= hi + TOL and all(abs(v - q) > sep for q in uni):
+                uni.append(v)
+    uni.sort()
     out: List[float] = [uni[0]]
     for a, b in zip(uni, uni[1:]):
         n = max(1, math.ceil((b - a) / tam - 1e-9))
@@ -150,6 +157,27 @@ class _Uniones:
         self.p[self.raiz(a)] = self.raiz(b)
 
 
+def _apoya(r: RegionFEM, caja: Caja, tol: float = 0.01) -> bool:
+    """La región tiene su punto de carga o parte de su huella sobre la zapata (un muro puede cruzar dos)."""
+    k = (caja[0] + tol, caja[1] + tol, caja[2] - tol, caja[3] - tol)
+    return _dentro(caja, r.cx, r.cy, 1e-3) or any(_area_en_caja(pz, k) > tol * tol for pz in r.piezas)
+
+
+def _cruza(a: P2, b: P2, caja: Caja, tol: float = 1e-3) -> bool:
+    """El segmento a-b entra en el rectángulo (Liang-Barsky)."""
+    t0, t1 = 0.0, 1.0
+    for k in (0, 1):
+        d = b[k] - a[k]
+        lo, hi = caja[k] + (tol if abs(d) < 1e-9 else 0.0), caja[k + 2] - (tol if abs(d) < 1e-9 else 0.0)
+        if abs(d) < 1e-9:
+            if not lo - 2 * tol <= a[k] <= hi + 2 * tol:
+                return False
+            continue
+        u, v = sorted(((lo - a[k]) / d, (hi - a[k]) / d))
+        t0, t1 = max(t0, u), min(t1, v)
+    return t1 >= t0 - TOL
+
+
 def mallar(zapatas: List[ZapataFEM], vigas: List[VigaFEM], regiones: List[RegionFEM], tam: float = 0.25
            ) -> Tuple[List[ComponenteFEM], List[str]]:
     """Componentes mallados y regiones que no apoyan en ninguna zapata ni viga («sin zapata»)."""
@@ -162,14 +190,14 @@ def mallar(zapatas: List[ZapataFEM], vigas: List[VigaFEM], regiones: List[Region
                 u.unir(i, j)
     for r_i, r in enumerate(regiones):
         for i, z in enumerate(zapatas):
-            if _dentro(z.caja, r.cx, r.cy, 1e-3):
+            if _apoya(r, z.caja):
                 u.unir(nz + nv + r_i, i)
     for v_i, v in enumerate(vigas):
         for r_i, r in enumerate(regiones):
             if any(r.contiene(*p, tol=1e-3) for p in (v.a, v.b)):
                 u.unir(nz + v_i, nz + nv + r_i)
         for i, z in enumerate(zapatas):
-            if any(_dentro(z.caja, *p) for p in (v.a, v.b)):
+            if _cruza(v.a, v.b, z.caja):        # también una zapata intermedia: la viga se apoya en ella
                 u.unir(nz + v_i, i)
     grupos: Dict[int, Tuple[List[int], List[int], List[int]]] = {}
     for i in range(nz):
@@ -188,25 +216,40 @@ def mallar(zapatas: List[ZapataFEM], vigas: List[VigaFEM], regiones: List[Region
     return comps, sueltas
 
 
+def _a_las_lineas(r: RegionFEM, lx: Sequence[float], ly: Sequence[float]) -> RegionFEM:
+    """La región con sus vértices en las líneas de la malla que los reemplazaron (a menos de 1 cm): su cara es una línea, sus
+    nudos quedan atados y su momento se evalúa ahí."""
+    def f(v: float, ls: Sequence[float]) -> float:
+        q = min(ls, key=lambda w: abs(w - v), default=v)
+        return q if abs(q - v) <= SEP_LINEAS + TOL else v
+    return replace(r, piezas=[[(f(x, lx), f(y, ly)) for x, y in pz] for pz in r.piezas])
+
+
 def _mallar_componente(zs: List[ZapataFEM], vs: List[VigaFEM], rs: List[RegionFEM], tam: float) -> ComponenteFEM:
     xs: List[float] = []
     ys: List[float] = []
+    ax: List[float] = []
+    ay: List[float] = []
+    bx: List[float] = []
+    by: List[float] = []
     for z in zs:
-        xs += [z.caja[0], z.caja[2]]
-        ys += [z.caja[1], z.caja[3]]
+        bx += [z.caja[0], z.caja[2]]
+        by += [z.caja[1], z.caja[3]]
         tam = min(tam, max(0.10, min(z.caja[2] - z.caja[0], z.caja[3] - z.caja[1]) / 8))
     for r in rs:
         c = r.caja()
         z = next((z for z in zs if _dentro(z.caja, r.cx, r.cy, 1e-3)), None)
-        offs = [0.0] + ([z.d / 2, z.d] if z and z.d > 0 else [])
-        for o in offs:
-            xs += [c[0] - o, c[2] + o]
-            ys += [c[1] - o, c[3] + o]
-        xs.append(r.cx)
-        ys.append(r.cy)
+        xs += [c[0], c[2]]
+        ys += [c[1], c[3]]
+        for o in [z.d / 2, z.d] if z and z.d > 0 else []:
+            ax += [c[0] - o, c[2] + o]
+            ay += [c[1] - o, c[3] + o]
         for pz in r.piezas:                 # los vértices de cada pieza: las caras interiores de una placa en L o T
             xs += [p[0] for p in pz]
             ys += [p[1] for p in pz]
+    for r in rs:
+        xs.append(r.cx)
+        ys.append(r.cy)
         for px, py, _ in r.puntos:          # los nudos de la base del muro son nudos de la malla
             xs.append(px)
             ys.append(py)
@@ -221,7 +264,8 @@ def _mallar_componente(zs: List[ZapataFEM], vs: List[VigaFEM], rs: List[RegionFE
     if zs:
         x0, y0 = min(z.caja[0] for z in zs), min(z.caja[1] for z in zs)
         x1, y1 = max(z.caja[2] for z in zs), max(z.caja[3] for z in zs)
-        lx, ly = _lineas(xs, x0, x1, tam), _lineas(ys, y0, y1, tam)
+        lx, ly = _lineas(bx, xs, ax, x0, x1, tam), _lineas(by, ys, ay, y0, y1, tam)
+        rs = [_a_las_lineas(r, lx, ly) for r in rs]
     else:
         lx, ly = [], []
     # Celdas activas: centro dentro de alguna zapata (de la primera que lo contiene)
@@ -257,10 +301,11 @@ def _mallar_componente(zs: List[ZapataFEM], vs: List[VigaFEM], rs: List[RegionFE
         for gy in ly:
             if abs(uy) > 1e-9:
                 ts.add((gy - v.a[1]) / (uy * L))
-        ts = sorted(t for t in ts if -TOL <= t <= 1 + TOL)
+        # Sus dos extremos siempre; los demás cruces, a más de 1 cm de ellos (una barra más corta arruina la precisión)
+        ts = [0.0] + sorted(t for t in ts if SEP_LINEAS < t * L < L - SEP_LINEAS) + [1.0]
         finos: List[float] = [ts[0]]
         for a, b in zip(ts, ts[1:]):
-            if (b - a) * L < 0.01:
+            if (b - a) * L < SEP_LINEAS - TOL:
                 continue
             n = max(1, math.ceil((b - a) * L / tam - 1e-9))
             finos += [a + (b - a) * k / n for k in range(1, n + 1)]
@@ -298,7 +343,7 @@ def _mallar_componente(zs: List[ZapataFEM], vs: List[VigaFEM], rs: List[RegionFE
         dentro = r.bajo_huella(pt)
         huella_nodos[r.id] = list(dentro)
         if r.puntos and len(pp):            # la fuerza de cada nudo de la base, en el nudo de la malla de su punto
-            puntos_nodo[r.id] = [(int(np.argmin((pp[:, 0] - px) ** 2 + (pp[:, 1] - py) ** 2)), casos) for px, py, casos in r.puntos]
+            puntos_nodo[r.id] = _puntos_en_malla(r, pp, len(nodos))
         if not dentro and nodos:
             dentro = [int(np.argmin([(x - r.cx) ** 2 + (y - r.cy) ** 2 for x, y in nodos]))]
         maestro[r.id] = len(nodos)
@@ -317,6 +362,23 @@ def _mallar_componente(zs: List[ZapataFEM], vs: List[VigaFEM], rs: List[RegionFE
         largo[k], ancho[k], area_v[k] = L, ancho_extra[k], area_extra[k]
     return ComponenteFEM(zs, vs, rs, xy, elems, zap_elem, barras, area, largo, ancho, zap_nodo, maestro, esclavos, lx, ly,
                          puntos_nodo, huella_nodos, zap_barra, _fraccion_huella(xy, elems, rs), area_v)
+
+
+def _puntos_en_malla(r: RegionFEM, pp: np.ndarray, maestro: int) -> List[Tuple[int, Dict[str, List[float]]]]:
+    """Nudo de la malla de cada punto de carga de la región. Un punto fuera de las zapatas (muro que sobresale de la suya o
+    que va sobre vigas) lleva su fuerza al maestro con su momento, F y M + r × F: la región es rígida y el equilibrio, el
+    mismo. En el nudo de placa más cercano, la fuerza cambiaba de sitio sin ese momento."""
+    out: List[Tuple[int, Dict[str, List[float]]]] = []
+    for px, py, casos in r.puntos:
+        d2 = (pp[:, 0] - px) ** 2 + (pp[:, 1] - py) ** 2
+        k = int(np.argmin(d2))
+        if d2[k] <= TOL ** 2:
+            out.append((k, casos))
+            continue
+        x, y = (pp[k, 0], pp[k, 1]) if d2[k] <= 2 * (SEP_LINEAS + TOL) ** 2 else (r.cx, r.cy)      # la línea que lo reemplazó
+        rx, ry = float(px - x), float(py - y)
+        out.append((k if (x, y) != (r.cx, r.cy) else maestro, {c: [v[0], v[1], v[2], v[3] + ry * v[2], v[4] - rx * v[2], *v[5:]] for c, v in casos.items()}))
+    return out
 
 
 def _area_en_caja(pol: Sequence[P2], caja: Caja) -> float:

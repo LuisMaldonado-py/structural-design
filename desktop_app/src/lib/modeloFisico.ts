@@ -14,7 +14,7 @@
 // Unidades: m. Todo es por nivel; los elementos sin nivel (modelo demo) se repiten en cada piso.
 
 import type { Edificio, OffsetApoyo, VigaEdificio } from "../types/beamDTO";
-import { columnaFisica, deNivel, huellaColumna, tramosEnPlanta, unirMuros, vigasEnPlanta, type MurosUnidos } from "./geometria";
+import { columnaFisica, columnasEnPlanta, deNivel, franjasBorde, huellaColumna, tramosEnPlanta, unirMuros, vigasEnPlanta, type FranjaMuro, type MurosUnidos } from "./geometria";
 
 type P2 = [number, number];
 
@@ -43,6 +43,8 @@ export interface PiezaViga {
   eje: [number, number, number, number];
   /** Cara superior respecto al nivel (m), por el punto de inserción de ETABS (0: al ras del nivel). */
   dz: number;
+  /** Cartela: partes de la pieza con su profundidad (cota ≤ 0 desde la cara superior, m) en cada punto de planta. */
+  franjas?: FranjaMuro[];
 }
 
 export interface ModeloFisicoNivel {
@@ -63,6 +65,8 @@ interface Eje {
   a: P2; u: P2; n: P2; L: number; b: number; h: number;
   /** Eje analítico (antes de correrlo por la excentricidad) y cara superior respecto al nivel. */
   ejeAnalitico: [number, number, number, number]; dz: number;
+  /** Cartela: [s, h] (m) a lo largo del eje; `h` es el mayor peralte. */
+  perfil?: number[][];
   /** Extremos tras prolongar las esquinas: abscisas y dirección del corte (null = perpendicular). */
   s0: number; s1: number; d0: P2 | null; d1: P2 | null;
   linea: number;
@@ -175,11 +179,17 @@ function ejesDelNivel(ed: Edificio, nivel: string, offs: Record<string, OffsetAp
     const L = Math.hypot(v.x2 - v.x1, v.y2 - v.y1) || 1;
     const u: P2 = [(v.x2 - v.x1) / L, (v.y2 - v.y1) / L];
     const centros = centrosApoyos(v, ed, offs);
+    let cara = 0;                                     // cara izquierda del tramo, desde (x1, y1)
     v.viga.tramos.forEach((t, k) => {
+      cara += v.viga.apoyos[k]?.dimension_paralela ?? 0;
+      const ini = cara - centros[k], pf = t.perfil?.map(([x, h]) => [ini + x, h / 100]);
+      cara += t.L_n;
+      // Dentro de los apoyos sigue la sección de cada cara
+      const perfil = pf?.length ? [[pf[0][0] - 10, pf[0][1]], ...pf, [pf[pf.length - 1][0] + 10, pf[pf.length - 1][1]]] : undefined;
       const a: P2 = [v.x1 + u[0] * centros[k], v.y1 + u[1] * centros[k]];
       const b: P2 = [v.x1 + u[0] * centros[k + 1], v.y1 + u[1] * centros[k + 1]];
       nuevo({ tipo: "portico", id: v.id_viga, tramo: k, label: `${v.label} T${k + 1}`, nombre: v.etiquetas?.[k] ?? "", nombreSeccion: v.secciones?.[k] ?? "", seccion: `V${Math.round(t.b)}x${Math.round(t.h)}`,
-              a, b: (t.b || v.b) / 100, h: (t.h || v.h) / 100, dz: v.dz_superior ?? 0 }, b, v.excentricidad ?? 0);
+              a, b: (t.b || v.b) / 100, h: (t.h || v.h) / 100, dz: v.dz_superior ?? 0, perfil }, b, v.excentricidad ?? 0);
     });
   });
   (ed.vigas_secundarias ?? []).filter((s) => s.nivel === nivel).forEach((s) => {
@@ -216,7 +226,7 @@ function lineas(ejes: Eje[]): { u: P2; a: P2; cubre: [number, number][] }[] {
 function construirNivel(ed: Edificio, nivel: string, offs: Record<string, OffsetApoyo>): ModeloFisicoNivel {
   const columnas = new Map<string, P2[]>();
   ed.columnas.filter((c) => deNivel(c, nivel)).forEach((c) => columnas.set(c.id, huellaColumna(columnaFisica(c, offs[c.id]))));
-  const muros = unirMuros(ed.placas.filter((p) => deNivel(p, nivel)), vigasEnPlanta(ed, nivel));
+  const muros = unirMuros(ed.placas.filter((p) => deNivel(p, nivel)), vigasEnPlanta(ed, nivel), columnasEnPlanta(ed, nivel, offs));
   const apoyos: P2[][] = [...columnas.values(), ...muros.contornos.values()];
 
   const ejes = ejesDelNivel(ed, nivel, offs);
@@ -280,9 +290,10 @@ function construirNivel(ed: Edificio, nivel: string, offs: Record<string, Offset
       partes = restar(partes, cortesPoligono(e.a, e.u, contorno(o, o.s0 - 0.005, o.s1 + 0.005, o.d0, o.d1)));
     });
     partes.filter((p) => p.s1 - p.s0 >= MIN_PIEZA).forEach((p) => {
+      const poligono = contorno(e, p.s0, p.s1, p.d0, p.d1);
       vigas.push({
         tipo: e.tipo, id: e.id, tramo: e.tramo, label: e.label, nombre: e.nombre, nombreSeccion: e.nombreSeccion, seccion: e.seccion, b: e.b, h: e.h,
-        poligono: contorno(e, p.s0, p.s1, p.d0, p.d1), largo: p.s1 - p.s0, eje: e.ejeAnalitico, dz: e.dz,
+        poligono, ...(e.perfil ? { franjas: franjasBorde({ x1: e.a[0], y1: e.a[1], x2: e.a[0] + e.u[0], y2: e.a[1] + e.u[1], tope: e.perfil.map(([s, h]) => [s, -h]) }, poligono) } : {}), largo: p.s1 - p.s0, eje: e.ejeAnalitico, dz: e.dz,
       });
     });
   });

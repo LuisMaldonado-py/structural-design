@@ -553,7 +553,7 @@ class GeneradorPlanoAutoCAD:
         if not bucles:
             return
         if isinstance(self.doc, DocumentoDXF):
-            self.doc.achurado_patron(bucles, patron, escala, angulo, self._c(capa))
+            self.doc.achurado_patron(bucles, patron, escala, angulo, self._c(capa), 256 if self.color_forzado is None else int(self.color_forzado))
             return
         try:
             bordes = [self.polilinea_cerrada(c, capa) for c in bucles]

@@ -35,6 +35,7 @@
   --sb-bubble: #6b7686;
   --sb-slab: #e9eaed;
   --sb-slab-stroke: #c9cdd3;
+  --sb-viva: #cde7c3;          /* paño con carga viva en el caso que se mira */
   --sb-beam-fill: #e3e6ea;
   --sb-beam-stroke: #858d98;
   --sb-col-fill: #a8b3c3;
@@ -125,6 +126,7 @@
   --sb-bubble: #9aa5b3;
   --sb-slab: #252b33;
   --sb-slab-stroke: #3a424d;
+  --sb-viva: #35563a;
   --sb-beam-fill: #3a3f47;
   --sb-beam-stroke: #9aa3ae;
   --sb-col-fill: #56627a;
@@ -160,6 +162,18 @@
   --sb-vcap1: #c56ac5;
   --sb-vcap2: #48b5ca;
   --sb-cut: #38bdf8;
+}
+
+/* Lo que se dibuja sobre el concreto (estribo, barras, línea del alma, rótulos): el concreto es claro en ambos temas,
+   así que lleva también en oscuro los tonos del tema claro, y el halo de sus textos es el del concreto */
+.dark .sb-sobre-concreto {
+  --sb-bg: var(--sb-col-concreto);
+  --sb-text: #1f2328;
+  --sb-concrete-line: #4b5563;
+  --sb-corrida: #a3181f;
+  --sb-baston: #1f5fa8;
+  --sb-estribo: #6b7480;
+  --sb-estribo-txt: #0f7a5a;
 }
 
 /* Ventanas acoplables (dockview) con la paleta de la app: pestañas pequeñas */

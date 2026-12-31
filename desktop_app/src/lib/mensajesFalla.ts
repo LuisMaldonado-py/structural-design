@@ -193,9 +193,10 @@ const REGLAS: Regla[] = [
     "",
     { clave: "s_torsion", zona: "estribos" },
   ]],
-  [/^Torsión/, () => [
-    "La torsión supera lo que admite la sección.",
-    "Aumenta el ancho o el peralte de la viga.",
+  // En una cartela, con el peralte de la sección que manda (la punta)
+  [/^Torsión[^·]*(?:· (h = .+))?$/, (m, c) => [
+    `La torsión con el cortante supera lo que admite la sección${m[1] ? ` de ${m[1]}` : ""}: D/C = ${c.val}.`,
+    m[1] ? "Aumenta ahí el peralte o el ancho de la viga." : "Aumenta el ancho o el peralte de la viga.",
     "",
     { clave: "torsion", zona: "tramo" },
   ]],
